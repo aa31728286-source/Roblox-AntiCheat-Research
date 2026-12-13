@@ -48,6 +48,21 @@ end
     return ViolationTracker.GetSnapshot()
 end
 
+local clearFunction = remotes:FindFirstChild("ClearViolationRecords")
+if not clearFunction then
+    clearFunction = Instance.new("RemoteFunction")
+    clearFunction.Name = "ClearViolationRecords"
+    clearFunction.Parent = remotes
+end
+
+(clearFunction :: RemoteFunction).OnServerInvoke = function(player: Player)
+    if AntiCheatConfig.AdminUserIds[player.UserId] ~= true then
+        return false
+    end
+    ViolationTracker.ClearAll()
+    return true
+end
+
 local function isExempt(character: Model): boolean
     -- Set this attribute only from trusted server-side game code during approved movement.
     return character:GetAttribute("AntiCheatExempt") == true
@@ -167,4 +182,4 @@ Players.PlayerRemoving:Connect(function(player)
     ViolationTracker.Clear(player)
 end)
 
-print("[AntiCheat] AC-01, AC-03, and AC-04 movement observations started.")
+print("[AntiCheat] AC-01, AC-03, AC-04, AC-05 movement observations and admin endpoints started.")
