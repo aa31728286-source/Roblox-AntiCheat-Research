@@ -1,9 +1,9 @@
 --!strict
 -- Add trusted administrator UserIds below.
--- Replace 123456789 with your own Roblox UserId before testing.
+-- Only accounts listed here can access the anti-cheat dashboard.
 
 return {
     AdminUserIds = {
-        [123456789] = true,
+        [385496426] = true,
     },
 }
