@@ -9,6 +9,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local ViolationTracker = require(ServerScriptService:WaitForChild("ViolationTracker"))
 local AntiCheatConfig = require(ServerScriptService:WaitForChild("AntiCheatConfig"))
+local FlightObserver = require(ServerScriptService:WaitForChild("FlightObserver"))
 
 local SAMPLE_INTERVAL = 0.20
 local MIN_MOVE_DISTANCE = 2.5
@@ -75,6 +76,16 @@ local function checkPlayer(player: Player)
     if not root or not root:IsA("BasePart") or not humanoid or humanoid.Health <= 0 then
         previousSamples[player] = nil
         return
+    end
+
+    local flightFlagged, flightDetails = FlightObserver.Check(player, character, root, humanoid)
+    if flightFlagged then
+        recordWithCooldown(
+            player,
+            "AC-05",
+            "AC-05 SUSPECTED FLIGHT",
+            flightDetails or "Suspicious sustained airborne state"
+        )
     end
 
     local now = os.clock()
@@ -152,6 +163,7 @@ end)
 Players.PlayerRemoving:Connect(function(player)
     previousSamples[player] = nil
     lastFlagAt[player] = nil
+    FlightObserver.ClearPlayer(player)
     ViolationTracker.Clear(player)
 end)
 
