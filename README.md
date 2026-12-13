@@ -2,49 +2,62 @@
 
 A server-authoritative, observation-only anti-cheat prototype for Roblox experiences.
 
-## Current Features
+## Features
 
-- **AC-01 Noclip observation:** samples character movement and records possible collision-path intersections.
-- **Violation tracking:** keeps a bounded in-memory record of recent observations.
-- **Admin dashboard:** read-only GUI showing player names, UserIds, violation reasons, details, and record age.
-- **Admin access control:** the server validates UserIds before returning dashboard data.
+- **AC-01 Noclip observation:** records possible movement-through-geometry anomalies.
+- **AC-02 Bomb placement validation helper:** checks round state, team eligibility, player life state, placement distance, allowed zones, and attempt cooldown.
+- **Violation tracking:** stores a bounded set of recent observations in server memory.
+- **Admin dashboard:** English GUI with refresh and search by player name, UserId, or violation.
+- **Admin access control:** the server checks an explicit UserId allowlist before returning records.
 - **Warn-only policy:** no automatic kicks, bans, or character repositioning.
 
-## Project Layout
+## Project Files
 
 | File | Roblox location | Purpose |
 | --- | --- | --- |
 | `ViolationTracker.lua` | ServerScriptService / ModuleScript | Stores and returns recent observations |
 | `AntiCheatConfig.lua` | ServerScriptService / ModuleScript | Admin UserId allowlist |
-| `AntiNoclipServer.server.lua` | ServerScriptService / Script | Server-side movement observation and protected dashboard endpoint |
-| `AntiCheatDashboard.client.lua` | StarterPlayer / StarterPlayerScripts / LocalScript | Admin-only monitoring GUI |
+| `AntiNoclipServer.server.lua` | ServerScriptService / Script | Noclip observation and protected dashboard endpoint |
+| `BombPlacementValidator.lua` | ServerScriptService / ModuleScript | Reusable server-side bomb placement checks |
+| `AntiCheatDashboard.client.lua` | StarterPlayer / StarterPlayerScripts / LocalScript | Admin monitoring GUI |
 
 ## Installation
 
 1. In **ServerScriptService**, create a ModuleScript named `ViolationTracker` and paste `ViolationTracker.lua`.
-2. In **ServerScriptService**, create a ModuleScript named `AntiCheatConfig` and paste `AntiCheatConfig.lua`.
-3. In **ServerScriptService**, create a Script named `AntiNoclipServer` and paste `AntiNoclipServer.server.lua`.
-4. In **StarterPlayer > StarterPlayerScripts**, create a LocalScript named `AntiCheatDashboard` and paste `AntiCheatDashboard.client.lua`.
-5. Open `AntiCheatConfig.lua` and replace the example UserId `123456789` with your own Roblox UserId.
-6. Test in a private Roblox Studio session with **Start Server** and at least one client.
+2. Create a ModuleScript named `AntiCheatConfig` and paste `AntiCheatConfig.lua`.
+3. Create a Script named `AntiNoclipServer` and paste `AntiNoclipServer.server.lua`.
+4. Create a ModuleScript named `BombPlacementValidator` and paste `BombPlacementValidator.lua`.
+5. In **StarterPlayer > StarterPlayerScripts**, create a LocalScript named `AntiCheatDashboard` and paste `AntiCheatDashboard.client.lua`.
+6. Replace the example UserId `123456789` in `AntiCheatConfig.lua` with your own Roblox UserId.
+7. Test in a private Studio session using **Start Server** with at least one client.
 
-## Important Configuration
+## Admin Security
 
-The dashboard is hidden from non-admin players because the server returns records only to UserIds in `AdminUserIds`. Do not rely on client-side visibility as a security boundary; the server-side allowlist is the actual access check.
+The dashboard is read-only. Non-admin clients receive no violation data because the server checks `AdminUserIds` before returning the snapshot. Client-side visibility is not a security boundary; server-side authorization is.
+
+## Bomb Placement Integration
+
+`BombPlacementValidator.lua` is a helper, not a drop-in replacement for an unknown bomb system. Call it from the existing **server-side** placement handler immediately before the server creates the objective. The server must supply trusted round/team state and a server-owned allowed-zone check. Never trust client-supplied round state, team permission, or zone approval.
+
+See [AC-02-illegal-bomb-placement.md](AC-02-illegal-bomb-placement.md) for an integration outline. The placeholder service names in that example must be replaced with the actual services in the experience.
+
+## Movement Exemptions and False Positives
 
 Set the character attribute `AntiCheatExempt` to `true` from trusted server code during approved teleports, dashes, scripted movement, or other legitimate movement abilities. Reset it to `false` when the exemption ends.
 
-## Limitations and False Positives
+Noclip observations are heuristic, not proof of cheating. Latency, moving platforms, vehicles, physics impulses, custom rigs, and map geometry may cause false positives. Review records before taking action.
 
-The noclip check is a heuristic, not proof of cheating. Legitimate movement, latency, moving platforms, vehicles, physics impulses, custom character rigs, and map geometry can produce false positives. Tune the sampling thresholds for the experience and review observations before taking action.
+## Limitations
 
-Records are stored in memory and are cleared when the server session ends or the player leaves. Persistent storage and weapon-system validation are not included in this prototype.
+- Records are in memory and reset when the server session ends or the player leaves.
+- The dashboard refreshes on demand; it does not stream live updates.
+- Bomb validation requires integration with the experience's actual round, team, zone, and objective services.
+- Weapon, ammo, fire-rate, and damage checks require the game's weapon system and are not enabled by this prototype.
 
 ## Safety Defaults
 
 - Logging and dashboard display only.
 - No automatic kicks or bans.
 - No automatic position restoration.
-- Server-side validation is required for every gameplay-critical action.
-
-Use a private test place before deploying to a live experience.
+- Validate gameplay-critical actions on the server.
+- Test in a private place before deploying to a live experience.
