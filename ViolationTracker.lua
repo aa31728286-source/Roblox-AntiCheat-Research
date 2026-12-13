@@ -1,6 +1,7 @@
 --!strict
--- In-memory observation tracker. This module does not punish players.
+-- Server-side in-memory observation tracker. No player punishment is performed.
 
+local Players = game:GetService("Players")
 local ViolationTracker = {}
 
 local WINDOW_SECONDS = 60
@@ -10,6 +11,7 @@ type EventRecord = {
     timestamp: number,
     reason: string,
     details: string,
+    playerName: string,
 }
 
 local eventsByUserId: {[number]: {EventRecord}} = {}
@@ -23,6 +25,7 @@ function ViolationTracker.Record(player: Player, reason: string, details: string
         timestamp = now,
         reason = reason,
         details = details or "",
+        playerName = player.Name,
     })
 
     local kept: {EventRecord} = {}
@@ -47,6 +50,29 @@ function ViolationTracker.Record(player: Player, reason: string, details: string
     ))
 
     return #kept
+end
+
+function ViolationTracker.GetSnapshot()
+    local now = os.clock()
+    local snapshot = {}
+
+    for userId, records in pairs(eventsByUserId) do
+        for _, record in ipairs(records) do
+            table.insert(snapshot, {
+                userId = userId,
+                playerName = record.playerName,
+                reason = record.reason,
+                details = record.details,
+                ageSeconds = math.max(0, now - record.timestamp),
+            })
+        end
+    end
+
+    table.sort(snapshot, function(a, b)
+        return a.ageSeconds < b.ageSeconds
+    end)
+
+    return snapshot
 end
 
 function ViolationTracker.Clear(player: Player)
