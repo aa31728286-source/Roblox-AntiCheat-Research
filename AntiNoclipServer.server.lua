@@ -1,13 +1,14 @@
 --!strict
--- Defensive prototype: logs possible movement-through-geometry observations only.
--- It does NOT kick, ban, or move players.
+-- Defensive movement observation prototype. Logs only; never kicks, bans, or teleports players.
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 local ServerScriptService = game:GetService("ServerScriptService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local ViolationTracker = require(ServerScriptService:WaitForChild("ViolationTracker"))
+local AntiCheatConfig = require(ServerScriptService:WaitForChild("AntiCheatConfig"))
 
 local SAMPLE_INTERVAL = 0.20
 local MIN_MOVE_DISTANCE = 2.5
@@ -21,9 +22,30 @@ type PlayerSample = {
 local previousSamples: {[Player]: PlayerSample} = {}
 local elapsed = 0
 
+local remotes = ReplicatedStorage:FindFirstChild("AntiCheatRemotes")
+if not remotes then
+    remotes = Instance.new("Folder")
+    remotes.Name = "AntiCheatRemotes"
+    remotes.Parent = ReplicatedStorage
+end
+
+local snapshotFunction = remotes:FindFirstChild("GetViolationSnapshot")
+if not snapshotFunction then
+    snapshotFunction = Instance.new("RemoteFunction")
+    snapshotFunction.Name = "GetViolationSnapshot"
+    snapshotFunction.Parent = remotes
+end
+
+(snapshotFunction :: RemoteFunction).OnServerInvoke = function(player: Player)
+    if AntiCheatConfig.AdminUserIds[player.UserId] ~= true then
+        return nil
+    end
+
+    return ViolationTracker.GetSnapshot()
+end
+
 local function isExempt(character: Model): boolean
-    -- Set this attribute from trusted server-side game code during legitimate
-    -- teleports, dashes, scripted movement, or other approved abilities.
+    -- Set this attribute only from trusted server-side game code during approved movement.
     return character:GetAttribute("AntiCheatExempt") == true
 end
 
@@ -72,7 +94,7 @@ local function checkPlayer(player: Player)
     if result and result.Instance:IsA("BasePart") and result.Instance.CanCollide then
         ViolationTracker.Record(
             player,
-            "PossibleCollisionPathIntersection",
+            "AC-01 NOCLIP - POSSIBLE COLLISION PATH",
             string.format(
                 "distance=%.2f hit=%s material=%s",
                 distance,
@@ -100,4 +122,4 @@ Players.PlayerRemoving:Connect(function(player)
     ViolationTracker.Clear(player)
 end)
 
-print("[AntiCheat] Noclip observation prototype started (logging only).")
+print("[AntiCheat] Noclip observation and admin dashboard endpoint started.")
