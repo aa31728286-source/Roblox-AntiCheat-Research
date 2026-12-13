@@ -1,66 +1,65 @@
 # Roblox Anti-Cheat Research
 
-A server-authoritative, observation-only anti-cheat prototype for Roblox experiences.
+A server-authoritative, observation-only anti-cheat framework for Roblox experiences.
 
 ## Implemented
 
 - **AC-01 Noclip observation:** records possible movement-through-geometry anomalies.
-- **AC-02 Bomb placement validator helper:** checks round state, team eligibility, player life state, placement distance, allowed zones, and attempt cooldown. It still needs to be connected to the experience's actual server-side bomb handler.
+- **AC-02 Bomb placement validator:** reusable checks for round state, team eligibility, player life state, placement distance, allowed zones, and attempt cooldown. Requires a call from the actual server-side bomb handler.
 - **AC-03 Abnormal teleport observation:** records unusually large server-observed position changes.
-- **AC-04 Abnormal movement-speed observation:** records movement above a conservative configurable threshold.
-- **Violation tracking:** stores a bounded set of recent observations in server memory.
-- **Admin dashboard:** English GUI with refresh and search by player name, UserId, or violation.
-- **Admin access control:** the server checks an explicit UserId allowlist before returning records.
+- **AC-04 Abnormal movement-speed observation:** records movement above a configurable threshold.
+- **AC-05 Flight observation:** conservative sustained-airborne heuristic integrated into the movement monitor. Approved flight abilities must be exempted by trusted server code.
+- **RemoteEventGuard:** reusable request-rate and argument-schema validation helper. Each actual RemoteEvent handler must call it.
+- **WeaponValidator:** reusable server-owned magazine, fire interval, and reload-state helper. The actual weapon server handler must call it.
+- **Violation tracking and admin dashboard:** in-memory observation history and English read-only GUI.
+- **Admin access control:** server checks the UserId allowlist before returning records.
 - **Warn-only policy:** no automatic kicks, bans, or character repositioning.
 
 ## Project Files
 
 | File | Roblox location | Purpose |
 | --- | --- | --- |
-| `ViolationTracker.lua` | ServerScriptService / ModuleScript | Stores and returns recent observations |
+| `ViolationTracker.lua` | ServerScriptService / ModuleScript | Stores recent observations |
 | `AntiCheatConfig.lua` | ServerScriptService / ModuleScript | Admin UserId allowlist |
-| `AntiNoclipServer.server.lua` | ServerScriptService / Script | AC-01, AC-03, AC-04 movement observations and protected dashboard endpoint |
-| `BombPlacementValidator.lua` | ServerScriptService / ModuleScript | Reusable server-side bomb placement checks |
+| `AntiNoclipServer.server.lua` | ServerScriptService / Script | AC-01, AC-03, AC-04, AC-05 and protected dashboard endpoint |
+| `FlightObserver.lua` | ServerScriptService / ModuleScript | Sustained-airborne observation helper |
+| `BombPlacementValidator.lua` | ServerScriptService / ModuleScript | Bomb placement validation helper |
+| `RemoteEventGuard.lua` | ServerScriptService / ModuleScript | Remote request rate/schema helper |
+| `WeaponValidator.lua` | ServerScriptService / ModuleScript | Server-side ammo/fire/reload state helper |
 | `AntiCheatDashboard.client.lua` | StarterPlayer / StarterPlayerScripts / LocalScript | Admin monitoring GUI |
 
 ## Installation
 
-1. In **ServerScriptService**, create a ModuleScript named `ViolationTracker` and paste `ViolationTracker.lua`.
-2. Create a ModuleScript named `AntiCheatConfig` and paste `AntiCheatConfig.lua`.
-3. Create a Script named `AntiNoclipServer` and paste `AntiNoclipServer.server.lua`.
-4. Create a ModuleScript named `BombPlacementValidator` and paste `BombPlacementValidator.lua`.
-5. In **StarterPlayer > StarterPlayerScripts**, create a LocalScript named `AntiCheatDashboard` and paste `AntiCheatDashboard.client.lua`.
-6. Your administrator UserId is configured in `AntiCheatConfig.lua`.
-7. Test in a private Studio session using **Start Server** with at least one client.
+1. In **ServerScriptService**, create ModuleScripts named `ViolationTracker`, `AntiCheatConfig`, `FlightObserver`, `BombPlacementValidator`, `RemoteEventGuard`, and `WeaponValidator`, then paste the matching files.
+2. Create a Script named `AntiNoclipServer` in **ServerScriptService** and paste `AntiNoclipServer.server.lua`.
+3. Create a LocalScript named `AntiCheatDashboard` in **StarterPlayer > StarterPlayerScripts** and paste `AntiCheatDashboard.client.lua`.
+4. The administrator UserId is configured in `AntiCheatConfig.lua`.
+5. Test in a private Studio session using **Start Server** with at least one client.
 
-## Admin Security
+## Important Integration Notes
 
-The dashboard is read-only. Non-admin clients receive no violation data because the server checks `AdminUserIds` before returning the snapshot. Client-side visibility is not a security boundary; server-side authorization is.
+The RemoteEvent and weapon helpers are reusable modules, not automatic hooks. Roblox does not provide a safe universal way to intercept every gameplay RemoteEvent or replace an unknown weapon system. Follow `INTEGRATION-GUIDE.md` and call the relevant helper from each actual server-owned handler.
 
-## Bomb Placement Integration
-
-`BombPlacementValidator.lua` is a helper, not a drop-in replacement for an unknown bomb system. Call it from the existing **server-side** placement handler immediately before the server creates the objective. The server must supply trusted round/team state and a server-owned allowed-zone check. Never trust client-supplied round state, team permission, or zone approval.
-
-See `AC-02-bomb-placement-validation.md` for an integration outline. The placeholder service names in that example must be replaced with the actual services in the experience.
+The bomb validator likewise needs the actual bomb placement handler and trusted round/team/zone services. Do not trust client-provided permissions, ammo, damage, cooldowns, round state, or zone approval.
 
 ## Movement Exemptions and False Positives
 
-Set the character attribute `AntiCheatExempt` to `true` from trusted server code during approved teleports, dashes, knockbacks, vehicles, scripted movement, or other legitimate movement abilities. Reset it to `false` when the exemption ends.
+Set the character attribute `AntiCheatExempt` to `true` from trusted server code during approved teleports, dashes, flight abilities, knockbacks, vehicles, or scripted movement. Reset it to `false` when the exemption ends.
 
-Movement thresholds are starting points, not universal values. Tune `SUSPECTED_TELEPORT_DISTANCE`, `SUSPECTED_SPEED`, and `SAMPLE_INTERVAL` for the game's movement abilities and map. Latency, moving platforms, vehicles, physics impulses, custom rigs, and map geometry may cause false positives. Review records before taking action.
+Movement thresholds are starting points, not universal values. Tune them for the experience's movement abilities and map. Latency, moving platforms, vehicles, physics impulses, custom rigs, jumps, and map geometry may cause false positives. Review observations before taking action.
 
-## Not Yet Implemented / Requires Game Integration
+## Current Limitations
 
-- **Flight detection:** requires the game's movement abilities, physics states, and map rules to avoid flagging legitimate flight or jumps.
-- **Weapon validation:** ammo, fire rate, reload state, hit validation, and damage must be checked inside the actual server-owned weapon system.
-- **RemoteEvent validation:** each gameplay RemoteEvent needs its own expected argument schema, permission checks, and rate limits. A generic blanket handler cannot safely validate unknown game events.
-- **AC-02 live integration:** the actual bomb placement server handler and round/team/zone modules are not present in this repository.
-- **Live dashboard streaming:** the dashboard currently refreshes on demand.
-- **Persistence:** observations are in memory and reset when the server session ends or the player leaves.
+- Weapon helper tracks server-owned ammo/fire/reload state but does not validate hit claims or calculate damage.
+- RemoteEvent helper validates only events where the game handler explicitly calls it.
+- AC-02 bomb placement helper still needs the actual bomb system connected.
+- Dashboard refreshes on demand; it does not stream live updates.
+- Observations are in memory and reset when the server session ends or the player leaves.
+- This code has not yet been run through a Roblox Studio runtime test.
 
 ## Safety Defaults
 
-- Logging and dashboard display only.
+- Observation and rejection only; no automatic player punishment.
 - No automatic kicks or bans.
 - No automatic position restoration.
 - Validate gameplay-critical actions on the server.
