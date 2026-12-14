@@ -1,72 +1,44 @@
-# Roblox Anti-Cheat Research
+# Roblox 戰術射擊遊戲伺服器端防外掛架構
 
-A server-authoritative, observation-only anti-cheat framework for Roblox experiences.
+這是一套專為 Roblox 戰術爆破射擊遊戲（類《特戰英豪》玩法）設計的**純伺服器權威防作弊研究專案**。所有核心判定皆在伺服器端執行，並預設採用「純觀察與攔截無效請求」的安全策略，避免誤鎖正常玩家。
 
-## Implemented
+## 核心防護項目
 
-- **AC-01 Noclip observation:** records possible movement-through-geometry anomalies.
-- **AC-02 Bomb placement validator:** reusable checks for round state, team eligibility, player life state, placement distance, allowed zones, and attempt cooldown. Requires a call from the actual server-side bomb handler.
-- **AC-03 Abnormal teleport observation:** records unusually large server-observed position changes.
-- **AC-04 Abnormal movement-speed observation:** records movement above a configurable threshold.
-- **AC-05 Flight observation:** conservative sustained-airborne heuristic integrated into the movement monitor. Approved flight abilities must be exempted by trusted server code.
-- **RemoteEventGuard:** reusable request-rate and argument-schema validation helper. Each actual RemoteEvent handler must call it.
-- **WeaponValidator:** reusable server-owned magazine, fire interval, and reload-state helper. The actual weapon server handler must call it.
-- **Violation tracking:** bounded in-memory observation history with a 60-second window and per-player record cap.
-- **Admin dashboard:** English read-only GUI, search, 5-second automatic refresh, manual refresh, and two-step clear of current server records.
-- **Admin access control:** server checks the UserId allowlist before returning or clearing records.
-- **Warn-only policy:** no automatic kicks, bans, or character repositioning.
+* **AC-01 穿牆移動偵測**：透過伺服器端射線檢測，記錄異常穿越實體牆壁的移動路徑。
+* **AC-02 爆破模式裝包與拆包驗證**：完整還原 4 秒裝包、7 秒拆包與 3.5 秒半拆進度鎖定，並驗證玩家距離、實體地面支撐、視線遮擋與回合狀態，防範隔牆放包與秒裝秒拆外掛。
+* **AC-03 異常瞬移偵測**：監控伺服器端觀測到的超長距離座標突變。
+* **AC-04 異常水平移速偵測**：僅計算水平（X 與 Z 軸）移動速度，避免玩家從高處自由落體跳下時被誤判為加速外掛。
+* **AC-05 飛行與異常滯空偵測**：採用腳底球體射線檢測與持續離地計時，能抓出上下波動飛行外掛，並自動排除爬梯子、攀爬繩索與踩箱子邊緣架槍的正常情況。
+* **AC-06 統計學自瞄與自動扳機分析**：在伺服器端追蹤瞬間拉槍角速度、長期爆頭率比例，以及遇敵後的神經反應時間，抓出鎖頭自瞄與自動扳機腳本。
+* **伺服器端武器與彈道驗證**：獨立管理彈匣子彈、射速冷卻與換彈進度；支援時間回溯延遲補償、材質穿牆傷害衰減、部位暴頭傷害判定，以及跑打／跳射無擴散外掛偵測。
+* **通訊頻率與參數防護**：採用令牌桶演算法防止時間窗交界突發洗封包，並嚴格過濾非有限數字（NaN）、稀疏陣列與超長字串攻擊。
+* **管理員監控面板**：提供唯讀觀察介面、搜尋過濾、每 5 秒自動更新，並在伺服器端嚴格驗證管理員帳號白名單。
 
-## Project Files
+## 專案檔案與擺放位置
 
-| File | Roblox location | Purpose |
-| --- | --- | --- |
-| `ViolationTracker.lua` | ServerScriptService / ModuleScript | Stores and returns recent observations |
-| `AntiCheatConfig.lua` | ServerScriptService / ModuleScript | Admin UserId allowlist |
-| `AntiNoclipServer.server.lua` | ServerScriptService / Script | AC-01, AC-03, AC-04, AC-05 and protected admin endpoints |
-| `FlightObserver.lua` | ServerScriptService / ModuleScript | Sustained-airborne observation helper |
-| `BombPlacementValidator.lua` | ServerScriptService / ModuleScript | Bomb placement validation helper |
-| `RemoteEventGuard.lua` | ServerScriptService / ModuleScript | Remote request rate/schema helper |
-| `WeaponValidator.lua` | ServerScriptService / ModuleScript | Server-side ammo/fire/reload state helper |
-| `AntiCheatDashboard.client.lua` | StarterPlayer / StarterPlayerScripts / LocalScript | Admin monitoring GUI |
-| `INTEGRATION-GUIDE.md` | Documentation | Examples for connecting reusable helpers |
+* **伺服器端核心模組（放進 ServerScriptService 的 ModuleScript）**：
+  * `ViolationTracker`：負責在記憶體中儲存與回傳近 60 秒的違規觀察紀錄。
+  * `AntiCheatConfig`：設定擁有查詢與清除權限的管理員帳號清單。
+  * `FlightObserver`：處理持續離地與異常懸浮的物理狀態檢查。
+  * `BombPlacementValidator`：負責裝包、拆包讀條與物理環境合法性驗證。
+  * `RemoteEventGuard`：負責遠端通訊事件的令牌桶限流與參數型別檢查。
+  * `WeaponValidator`：負責武器彈藥、射速、換彈、延遲回溯與穿牆暴頭計算。
+  * `AimObserver`：負責自瞄拉槍角度、爆頭率統計與反應時間分析。
+* **伺服器端執行腳本（放進 ServerScriptService 的 Script）**：
+  * `AntiNoclipServer`：定期執行移動、穿牆、飛行檢查，並提供受權限保護的管理員查詢接口。
+  * `WeaponHandlerExample`：示範如何在槍械開火事件中串接武器驗證與自瞄偵測的完整範例。
+* **客戶端介面腳本（放進 StarterPlayerScripts 的 LocalScript）**：
+  * `AntiCheatDashboard`：提供管理員在遊戲內檢視與清除異常紀錄的操作面板。
 
-## Installation
+## 安裝與測試步驟
 
-1. In **ServerScriptService**, create ModuleScripts named `ViolationTracker`, `AntiCheatConfig`, `FlightObserver`, `BombPlacementValidator`, `RemoteEventGuard`, and `WeaponValidator`, then paste the matching files.
-2. Create a Script named `AntiNoclipServer` in **ServerScriptService** and paste `AntiNoclipServer.server.lua`.
-3. Create a LocalScript named `AntiCheatDashboard` in **StarterPlayer > StarterPlayerScripts** and paste `AntiCheatDashboard.client.lua`.
-4. The administrator UserId is configured in `AntiCheatConfig.lua`.
-5. Test in a private Studio session using **Start Server** with at least one client.
+1. 在 Roblox Studio 的伺服器腳本服務資料夾中，依序建立上述 7 個模組腳本並貼入對應程式碼。
+2. 在同一資料夾建立伺服器腳本，貼入移動與穿牆監控程式。
+3. 在玩家預設腳本資料夾建立本地腳本，貼入管理員監控面板程式。
+4. 在設定檔中填入你自己的帳號編號作為管理員白名單。
+5. 開啟測試模式的「啟動伺服器（Start Server）」搭配模擬玩家進行測試，並可調整網路延遲設定來微調各項偵測門檻。
 
-## Admin Security
+## 技能豁免與安全原則
 
-The server validates the administrator UserId for both snapshot retrieval and clear-log requests. The dashboard is read-only apart from clearing the current in-memory observation list. Non-admin clients receive no records and cannot clear them.
-
-## Important Integration Notes
-
-The RemoteEvent and weapon helpers are reusable modules, not automatic hooks. Roblox does not provide a safe universal way to intercept every gameplay RemoteEvent or replace an unknown weapon system. Follow `INTEGRATION-GUIDE.md` and call the relevant helper from each actual server-owned handler.
-
-The bomb validator likewise needs the actual bomb placement handler and trusted round/team/zone services. Do not trust client-provided permissions, ammo, damage, cooldowns, round state, or zone approval.
-
-## Movement Exemptions and False Positives
-
-Set the character attribute `AntiCheatExempt` to `true` from trusted server code during approved teleports, dashes, flight abilities, knockbacks, vehicles, or scripted movement. Reset it to `false` when the exemption ends.
-
-Movement thresholds are starting points, not universal values. Tune them for the experience's movement abilities and map. Latency, moving platforms, vehicles, physics impulses, custom rigs, jumps, and map geometry may cause false positives. Review observations before taking action.
-
-## Current Limitations
-
-- Weapon helper tracks server-owned ammo/fire/reload state but does not validate hit claims or calculate damage.
-- RemoteEvent helper validates only events where the game handler explicitly calls it.
-- AC-02 bomb placement helper still needs the actual bomb system connected.
-- Observation records are in memory, limited to a rolling 60-second window, and reset when the server session ends or the player leaves.
-- The dashboard polls every 5 seconds; it is not a push-based live stream.
-- This code has not yet been run through a Roblox Studio runtime test.
-
-## Safety Defaults
-
-- Observation and request rejection only; no automatic player punishment.
-- No automatic kicks or bans.
-- No automatic position restoration.
-- Validate gameplay-critical actions on the server.
-- Test in a private place before deploying to a live experience.
+* **技能豁免機制**：當玩家施放遊戲內建的合法衝刺、傳送、高空起飛或受到擊退效果時，請由受信任的伺服器腳本暫時將角色屬性設為豁免狀態，結束後再恢復，以免觸發移動或飛行誤判。
+* **純觀察預設策略**：本系統預設只會拒絕無效的遊戲請求並記錄異常行為，不會自動踢出或封鎖玩家；建議累積足夠實測數據並微調門檻後，再決定懲罰方式。
