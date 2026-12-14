@@ -188,3 +188,5 @@ Players.PlayerRemoving:Connect(function(player)
 end)
 
 print("[AntiCheat] AC-01, AC-03, AC-04, AC-05 movement observations and admin endpoints started.")
+local VisibilityCuller = require(ServerScriptService:WaitForChild("VisibilityCuller"))
+VisibilityCuller.Start()
