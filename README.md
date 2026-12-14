@@ -1,27 +1,21 @@
-# Roblox 戰術射擊防作弊研究專案
+# Roblox 戰術爆破防作弊研究專案
 
+本專案探討如何在 Roblox 戰術射擊玩法中，建立以伺服器為最終仲裁者的多層次防作弊架構，並預設採用「僅記錄與拒絕異常封包」的保守策略以降低誤判風險。
 
+## 防禦架構與研究重點
 
+* **物理與位移驗證（AC-01 ~ AC-05）**：針對穿牆移動、瞬移、水平超速與滯空飛行進行伺服器端射線及速度檢查，並透過狀態標記排除爬梯與合法位移技能。
+* **對戰與槍械判定（AC-06）**：獨立控管彈匣容量、射速冷卻與 4 秒裝包／7 秒拆包進度；透過角速度與反應時間統計分析自瞄與自動扳機行為。
+* **空間剔除與封包防護**：於伺服器計算玩家視線，隱藏牆後敵對目標以削弱透視外掛效益；同時利用令牌桶限流過濾異常參數與封包洪水。
 
+## 儲存庫組成概覽
 
-專為戰術爆破玩法設計的**伺服器權威防作弊架構**，預設採用純觀察與攔截無效請求機制，避免誤判正常玩家。
+* **伺服器端邏輯（共 10 份 Lua 腳本）**：放置於 `ServerScriptService`，包含核心設定模組（`AntiCheatConfig`）、移動與穿牆主控（`AntiNoclipServer`）、空間剔除（`VisibilityCuller`）以及其餘 7 份武器、爆破與通訊驗證腳本。
+* **客戶端介面與渲染（共 2 份 LocalScript）**：放置於 `StarterPlayerScripts`，負責管理員白名單即時監控面板與本地目標隱藏處理。
+* **漏洞研究報告（共 8 份 Markdown）**：收錄系統整合指南、爆破驗證設計，以及 `AC-01` 至 `AC-06` 共六大類作弊手法的原理與防禦分析。
 
-## 核心防護與技術模組
+## 部署與測試建議
 
-* **移動與物理驗證（AC-01 ~ AC-05）**：包含穿牆射線偵測、瞬移與水平移速檢查，以及排除爬梯與架槍的滯空飛行分析。
-* **爆破模式與武器驗證**：還原 4 秒裝包、7 秒拆包與 3.5 秒半拆進度鎖定；伺服器獨立管理彈藥、射速、換彈、延遲補償與穿牆傷害。
-* **統計學自瞄與防透視系統**：追蹤拉槍角速度、爆頭率與反應時間；透過新增的 `VisibilityCuller` 剔除牆後非可見目標，降低 ESP 透視效益。
-* **通訊限流與管理面板**：以令牌桶演算法防範封包洪水與惡意參數，並提供受白名單保護的即時唯讀監控介面。
-
-## 檔案配置結構
-
-* **ServerScriptService（ModuleScript，共 8 個）**：依序放入 `AntiCheatConfig`、`ViolationTracker`、`FlightObserver`、`BombPlacementValidator`、`RemoteEventGuard`、`WeaponValidator`、`AimObserver` 與 `VisibilityCuller`。
-* **ServerScriptService（Script，共 2 個）**：放入核心主控 `AntiNoclipServer.server.lua` 與槍械串接範例 `WeaponHandlerExample.server.lua`。
-* **StarterPlayerScripts（LocalScript，共 2 個）**：放入管理員介面 `AntiCheatDashboard.client.lua` 與客戶端剔除渲染 `VisibilityCuller.client.lua`。
-* **說明文件（Markdown，共 5 份）**：包含 `INTEGRATION-GUIDE.md` 與 `AC-01` 至 `AC-03` 漏洞分析報告。
-
-## 快速部署與安全原則
-
-1. 依上述目錄將對應的模組、伺服器腳本與本地腳本匯入 Roblox Studio。
-2. 於 `AntiCheatConfig` 填入管理員 UserId 白名單，並利用 Studio 多開測試調整門檻。
-3. 角色施放合法位移技能或受擊退時，務必由伺服器腳本暫時開啟屬性豁免，避免觸發誤判。
+1. 依上述對應資料夾將所有模組與腳本匯入 Roblox Studio。
+2. 於設定模組內填入管理員帳號的 `UserId` 白名單，並開啟 Studio 多開測試模式模擬網路延遲與門檻微調。
+3. 遊戲內任何角色執行衝刺、傳送或受擊退時，應由受信任的伺服器腳本暫時賦予移動豁免屬性，動作結束後再行解除。
