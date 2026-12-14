@@ -12,174 +12,179 @@ local AntiCheatConfig = require(ServerScriptService:WaitForChild("AntiCheatConfi
 local FlightObserver = require(ServerScriptService:WaitForChild("FlightObserver"))
 
 local SAMPLE_INTERVAL = 0.20
-local MIN_MOVE_DISTANCE = 2.5
-local RAY_PADDING = 0.5
+local MIN_MOVE_DISTANCE = 1.2 -- 降低最小檢測距離，防止慢速微穿牆繞過
 local SUSPECTED_TELEPORT_DISTANCE = 80
 local SUSPECTED_SPEED = 40
 local FLAG_COOLDOWN = 3
 
 type PlayerSample = {
-    position: Vector3,
-    timestamp: number,
+	position: Vector3,
+	timestamp: number,
 }
 
 local previousSamples: {[Player]: PlayerSample} = {}
 local lastFlagAt: {[Player]: {[string]: number}} = {}
 local elapsed = 0
 
+-- 建立共用的 RaycastParams，避免每 0.2 秒重複建立物件耗費伺服器記憶體
+local sharedRayParams = RaycastParams.new()
+sharedRayParams.FilterType = Enum.RaycastFilterType.Exclude
+sharedRayParams.IgnoreWater = true
+
 local remotes = ReplicatedStorage:FindFirstChild("AntiCheatRemotes")
 if not remotes then
-    remotes = Instance.new("Folder")
-    remotes.Name = "AntiCheatRemotes"
-    remotes.Parent = ReplicatedStorage
+	remotes = Instance.new("Folder")
+	remotes.Name = "AntiCheatRemotes"
+	remotes.Parent = ReplicatedStorage
 end
 
 local snapshotFunction = remotes:FindFirstChild("GetViolationSnapshot")
 if not snapshotFunction then
-    snapshotFunction = Instance.new("RemoteFunction")
-    snapshotFunction.Name = "GetViolationSnapshot"
-    snapshotFunction.Parent = remotes
+	snapshotFunction = Instance.new("RemoteFunction")
+	snapshotFunction.Name = "GetViolationSnapshot"
+	snapshotFunction.Parent = remotes
 end
 
 (snapshotFunction :: RemoteFunction).OnServerInvoke = function(player: Player)
-    if AntiCheatConfig.AdminUserIds[player.UserId] ~= true then
-        return nil
-    end
-    return ViolationTracker.GetSnapshot()
+	if AntiCheatConfig.AdminUserIds[player.UserId] ~= true then
+		return nil
+	end
+	return ViolationTracker.GetSnapshot()
 end
 
 local clearFunction = remotes:FindFirstChild("ClearViolationRecords")
 if not clearFunction then
-    clearFunction = Instance.new("RemoteFunction")
-    clearFunction.Name = "ClearViolationRecords"
-    clearFunction.Parent = remotes
+	clearFunction = Instance.new("RemoteFunction")
+	clearFunction.Name = "ClearViolationRecords"
+	clearFunction.Parent = remotes
 end
 
 (clearFunction :: RemoteFunction).OnServerInvoke = function(player: Player)
-    if AntiCheatConfig.AdminUserIds[player.UserId] ~= true then
-        return false
-    end
-    ViolationTracker.ClearAll()
-    return true
+	if AntiCheatConfig.AdminUserIds[player.UserId] ~= true then
+		return false
+	end
+	ViolationTracker.ClearAll()
+	return true
 end
 
 local function isExempt(character: Model): boolean
-    -- Set this attribute only from trusted server-side game code during approved movement.
-    return character:GetAttribute("AntiCheatExempt") == true
+	-- Set this attribute only from trusted server-side game code during approved movement.
+	return character:GetAttribute("AntiCheatExempt") == true
 end
 
 local function recordWithCooldown(player: Player, key: string, reason: string, details: string)
-    local now = os.clock()
-    local flags = lastFlagAt[player] or {}
-    if now - (flags[key] or 0) < FLAG_COOLDOWN then
-        return
-    end
-    flags[key] = now
-    lastFlagAt[player] = flags
-    ViolationTracker.Record(player, reason, details)
+	local now = os.clock()
+	local flags = lastFlagAt[player] or {}
+	if now - (flags[key] or 0) < FLAG_COOLDOWN then
+		return
+	end
+	flags[key] = now
+	lastFlagAt[player] = flags
+	ViolationTracker.Record(player, reason, details)
 end
 
 local function checkPlayer(player: Player)
-    local character = player.Character
-    if not character or isExempt(character) then
-        previousSamples[player] = nil
-        return
-    end
+	local character = player.Character
+	if not character or isExempt(character) then
+		previousSamples[player] = nil
+		return
+	end
 
-    local root = character:FindFirstChild("HumanoidRootPart")
-    local humanoid = character:FindFirstChildOfClass("Humanoid")
-    if not root or not root:IsA("BasePart") or not humanoid or humanoid.Health <= 0 then
-        previousSamples[player] = nil
-        return
-    end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not root or not root:IsA("BasePart") or not humanoid or humanoid.Health <= 0 then
+		previousSamples[player] = nil
+		return
+	end
 
-    local flightFlagged, flightDetails = FlightObserver.Check(player, character, root, humanoid)
-    if flightFlagged then
-        recordWithCooldown(
-            player,
-            "AC-05",
-            "AC-05 SUSPECTED FLIGHT",
-            flightDetails or "Suspicious sustained airborne state"
-        )
-    end
+	local flightFlagged, flightDetails = FlightObserver.Check(player, character, root, humanoid)
+	if flightFlagged then
+		recordWithCooldown(
+			player,
+			"AC-05",
+			"AC-05 SUSPECTED FLIGHT",
+			flightDetails or "Suspicious sustained airborne state"
+		)
+	end
 
-    local now = os.clock()
-    local currentPosition = root.Position
-    local previous = previousSamples[player]
-    previousSamples[player] = { position = currentPosition, timestamp = now }
+	local now = os.clock()
+	local currentPosition = root.Position
+	local previous = previousSamples[player]
+	previousSamples[player] = { position = currentPosition, timestamp = now }
 
-    if not previous then
-        return
-    end
+	if not previous then
+		return
+	end
 
-    local deltaTime = math.max(now - previous.timestamp, 0.001)
-    local displacement = currentPosition - previous.position
-    local distance = displacement.Magnitude
-    local speed = distance / deltaTime
+	local deltaTime = math.max(now - previous.timestamp, 0.001)
+	local displacement = currentPosition - previous.position
+	local distance = displacement.Magnitude
 
-    -- AC-03: large server-observed position changes. Legitimate teleports must use AntiCheatExempt.
-    if distance >= SUSPECTED_TELEPORT_DISTANCE then
-        recordWithCooldown(
-            player,
-            "AC-03",
-            "AC-03 SUSPECTED ABNORMAL TELEPORTATION",
-            string.format("distance=%.2f interval=%.3f", distance, deltaTime)
-        )
-        return
-    end
+	-- 改用水平距離（X, Z 軸）計算移動速度，避免從高處自由落體跳下時被誤判為加速外掛
+	local horizontalDistance = Vector3.new(displacement.X, 0, displacement.Z).Magnitude
+	local horizontalSpeed = horizontalDistance / deltaTime
 
-    -- AC-04: unusually high movement speed. This is a review signal, not proof of cheating.
-    if speed >= SUSPECTED_SPEED then
-        recordWithCooldown(
-            player,
-            "AC-04",
-            "AC-04 SUSPECTED ABNORMAL MOVEMENT SPEED",
-            string.format("speed=%.2f studs/s distance=%.2f interval=%.3f", speed, distance, deltaTime)
-        )
-    end
+	-- AC-03: large server-observed position changes. Legitimate teleports must use AntiCheatExempt.
+	if distance >= SUSPECTED_TELEPORT_DISTANCE then
+		recordWithCooldown(
+			player,
+			"AC-03",
+			"AC-03 SUSPECTED ABNORMAL TELEPORTATION",
+			string.format("distance=%.2f interval=%.3f", distance, deltaTime)
+		)
+		return
+	end
 
-    if distance < MIN_MOVE_DISTANCE then
-        return
-    end
+	-- AC-04: unusually high horizontal movement speed. This is a review signal, not proof of cheating.
+	if horizontalSpeed >= SUSPECTED_SPEED then
+		recordWithCooldown(
+			player,
+			"AC-04",
+			"AC-04 SUSPECTED ABNORMAL MOVEMENT SPEED",
+			string.format("hSpeed=%.2f studs/s distance=%.2f interval=%.3f", horizontalSpeed, distance, deltaTime)
+		)
+	end
 
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { character }
-    params.IgnoreWater = true
+	if distance < MIN_MOVE_DISTANCE then
+		return
+	end
 
-    local result = Workspace:Raycast(
-        previous.position,
-        displacement + displacement.Unit * RAY_PADDING,
-        params
-    )
+	-- 更新排除名單為當前玩家角色，並移除會造成貼牆誤判的 RAY_PADDING
+	sharedRayParams.FilterDescendantsInstances = { character }
+	local result = Workspace:Raycast(
+		previous.position,
+		displacement,
+		sharedRayParams
+	)
 
-    if result and result.Instance:IsA("BasePart") and result.Instance.CanCollide then
-        recordWithCooldown(
-            player,
-            "AC-01",
-            "AC-01 NOCLIP - POSSIBLE COLLISION PATH",
-            string.format("distance=%.2f hit=%s material=%s", distance, result.Instance:GetFullName(), tostring(result.Material))
-        )
-    end
+	-- 額外確認 CanQuery，過濾掉純視覺裝飾用、無實際物理碰撞判定的零件
+	if result and result.Instance:IsA("BasePart") and result.Instance.CanCollide and result.Instance.CanQuery then
+		recordWithCooldown(
+			player,
+			"AC-01",
+			"AC-01 NOCLIP - POSSIBLE COLLISION PATH",
+			string.format("distance=%.2f hit=%s material=%s", distance, result.Instance:GetFullName(), tostring(result.Material))
+		)
+	end
 end
 
 RunService.Heartbeat:Connect(function(deltaTime)
-    elapsed += deltaTime
-    if elapsed < SAMPLE_INTERVAL then
-        return
-    end
-    elapsed = 0
+	elapsed += deltaTime
+	if elapsed < SAMPLE_INTERVAL then
+		return
+	end
+	elapsed = 0
 
-    for _, player in ipairs(Players:GetPlayers()) do
-        checkPlayer(player)
-    end
+	for _, player in ipairs(Players:GetPlayers()) do
+		checkPlayer(player)
+	end
 end)
 
 Players.PlayerRemoving:Connect(function(player)
-    previousSamples[player] = nil
-    lastFlagAt[player] = nil
-    FlightObserver.ClearPlayer(player)
-    ViolationTracker.Clear(player)
+	previousSamples[player] = nil
+	lastFlagAt[player] = nil
+	FlightObserver.ClearPlayer(player)
+	ViolationTracker.Clear(player)
 end)
 
 print("[AntiCheat] AC-01, AC-03, AC-04, AC-05 movement observations and admin endpoints started.")
