@@ -4,8 +4,8 @@ Complete this checklist in a private test place before enabling the system in a 
 
 ## Setup
 - [ ] All server ModuleScripts are in ServerScriptService.
-- [ ] Server Scripts are in ServerScriptService.
-- [ ] LocalScripts are in StarterPlayer > StarterPlayerScripts.
+- [ ] The movement Script is in ServerScriptService.
+- [ ] The dashboard LocalScript is in StarterPlayer > StarterPlayerScripts.
 - [ ] Admin UserIds are correct and limited to trusted accounts.
 - [ ] No duplicate AntiCheatRemotes folder or remote instances exist.
 - [ ] Output window has no syntax, require, or infinite-yield errors.
@@ -17,33 +17,33 @@ Complete this checklist in a private test place before enabling the system in a 
 - [ ] Admin dashboard fails closed if the server remote is unavailable.
 
 ## Remote validation
-- [ ] Valid requests are accepted.
+- [ ] Valid packed requests are accepted.
+- [ ] Unpacked argument tables are rejected.
 - [ ] Wrong argument counts are rejected.
 - [ ] Wrong argument types are rejected.
-- [ ] NaN and infinite numeric/vector values are rejected by the relevant handler.
+- [ ] NaN and infinite numeric, Vector3, and CFrame values are rejected.
+- [ ] Oversized strings and tables are rejected.
 - [ ] Repeated requests are rate-limited.
 - [ ] Every server handler independently validates permissions and game state.
 
 ## Movement observations
 - [ ] Normal walking and jumping do not create repeated flags.
-- [ ] Respawning resets movement samples.
+- [ ] Respawning resets movement samples and does not compare old/new character positions.
 - [ ] Legitimate server-authorized teleports use a short exemption.
 - [ ] Ladders, swimming, vehicles, knockback, and approved movement abilities are tested.
+- [ ] Long frame or scheduling gaps do not create false movement flags.
 - [ ] High latency does not create repeated false positives.
 - [ ] Map edges, stairs, slopes, moving platforms, and narrow passages are tested.
 
-## Visibility presentation
-- [ ] A target hidden by the server is visually hidden on a normal client.
-- [ ] A target made visible again is restored.
-- [ ] Character respawns preserve the current visibility state.
-- [ ] Player departure clears local state.
-- [ ] Team and spectator rules match the actual game design.
-- [ ] The team understands this feature does not prevent modified clients from inspecting replicated data.
+## Observation records
+- [ ] A player's recent records remain visible after that player leaves.
+- [ ] Records expire after the configured retention window.
+- [ ] Clearing records works only for an allowlisted admin.
+- [ ] Server shutdown loss of in-memory records is understood.
 
 ## Operations
 - [ ] Observation records are reviewed before taking action.
 - [ ] No automatic kick, ban, or teleport is enabled.
-- [ ] Server restart behavior for in-memory records is understood.
 - [ ] A rollback copy of the previous version is available.
 - [ ] Test results are recorded before production deployment.
 
