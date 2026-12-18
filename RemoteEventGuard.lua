@@ -98,6 +98,10 @@ local function reject(player: Player, shouldLog: boolean, code: string, message:
 end
 
 function RemoteEventGuard.Check(player: Player, remoteKey: string, args: {[any]: any}, rule: Rule?): (boolean, string?)
+	if rule ~= nil and typeof(rule) ~= "table" then
+		return false, "Invalid rule configuration."
+	end
+
 	local activeRule: Rule = rule or {}
 	local shouldLog = activeRule.logViolations == true
 
