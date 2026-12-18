@@ -121,8 +121,29 @@ function RemoteEventGuard.Check(player: Player, remoteKey: string, args: {[any]:
 		return reject(player, shouldLog, "AC-REMOTE-CONFIG", "Invalid rate-limit configuration.", remoteKey)
 	end
 
-	local maxStringLength = math.clamp(activeRule.maxStringLength or MAX_STRING_LENGTH, 1, MAX_STRING_LENGTH)
-	local maxTableEntries = math.clamp(activeRule.maxTableEntries or MAX_TABLE_ENTRIES, 1, MAX_TABLE_ENTRIES)
+	local maxStringLength = activeRule.maxStringLength or MAX_STRING_LENGTH
+	local maxTableEntries = activeRule.maxTableEntries or MAX_TABLE_ENTRIES
+	if not isFiniteNumber(maxStringLength) or maxStringLength % 1 ~= 0
+		or maxStringLength < 1 or maxStringLength > MAX_STRING_LENGTH
+		or not isFiniteNumber(maxTableEntries) or maxTableEntries % 1 ~= 0
+		or maxTableEntries < 1 or maxTableEntries > MAX_TABLE_ENTRIES then
+		return reject(player, shouldLog, "AC-REMOTE-CONFIG", "Invalid argument size limits.", remoteKey)
+	end
+	if activeRule.argumentCount ~= nil and (
+		not isFiniteNumber(activeRule.argumentCount)
+		or activeRule.argumentCount % 1 ~= 0
+		or activeRule.argumentCount < 0
+		or activeRule.argumentCount > MAX_ARGUMENTS
+	) then
+		return reject(player, shouldLog, "AC-REMOTE-CONFIG", "Invalid expected argument count.", remoteKey)
+	end
+	if activeRule.argumentTypes ~= nil and typeof(activeRule.argumentTypes) ~= "table" then
+		return reject(player, shouldLog, "AC-REMOTE-CONFIG", "Invalid argument type rules.", remoteKey)
+	end
+	if activeRule.argumentTypes and #activeRule.argumentTypes > MAX_ARGUMENTS then
+		return reject(player, shouldLog, "AC-REMOTE-CONFIG", "Too many argument type rules.", remoteKey)
+	end
+
 	local key = tostring(player.UserId) .. ":" .. remoteKey
 	local now = os.clock()
 	local bucket = buckets[key]
