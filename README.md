@@ -1,78 +1,74 @@
 # Roblox Anti-Cheat Research
 
-A server-first defensive framework for Roblox experiences. The default response mode is **observe and reject invalid requests**. It does not automatically kick, ban, or teleport players.
+A server-first defensive framework for Roblox experiences. The default response mode is **observe and reject malformed requests**. It does not automatically kick, ban, or teleport players.
 
-> **Important:** This repository is a set of integration modules and examples, not a drop-in anti-cheat product. Each module must be connected to the experience's real server-owned game systems and tested in Roblox Studio before release.
+> **Important:** This repository contains integration modules and examples, not a drop-in anti-cheat product. Each module must be connected to the experience's real server-owned systems and tested in Roblox Studio before release.
 
 ## Security principles
 
 - Treat every client-provided value as untrusted.
-- Keep permissions, progression, action timing, and authoritative state on the server.
-- Validate remote argument types, structure, numeric bounds, permissions, distance, and action context.
-- Rate-limit all client-triggerable server operations.
-- Record suspicious behavior as evidence, not proof.
-- Prefer reversible mitigation and manual review over automatic punishment.
-- Keep admin-only tools behind server-side UserId allowlists.
+- Keep permissions and authoritative game state on the server.
+- Validate remote argument types, sizes, numeric values, permissions, and action context.
+- Rate-limit client-triggerable server operations.
+- Treat suspicious behavior as a review signal, not proof.
+- Prefer manual review over automatic punishment.
+- Keep admin-only tools behind a server-side UserId allowlist.
 
-## Included modules
+## General infrastructure modules
 
-| File | Purpose | Status / limitation |
+| File | Purpose | Limitation |
 |---|---|---|
-| `AntiCheatConfig.lua` | Admin UserId allowlist | Configure with trusted account IDs only |
-| `AntiNoclipServer.server.lua` | Server-observed movement, teleport, speed and flight observations | Heuristic; tune for the actual map and movement abilities |
-| `FlightObserver.lua` | Sustained airborne-state observation | Requires exemptions for legitimate movement and map mechanics |
-| `RemoteEventGuard.lua` | Token-bucket rate limiting and basic argument checks | Call from every relevant server remote handler |
-| `ViolationTracker.lua` | Bounded in-memory observation records | Records are not persistent and are cleared when a player leaves |
-| `VisibilityCuller.lua` | Server-side line-of-sight visibility state | Sends presentation updates; does not stop replication of character data |
-| `VisibilityCuller.client.lua` | Local visual hiding/restoration | Cosmetic only; not a security boundary |
-| `AntiCheatDashboard.client.lua` | Admin observation dashboard | Requires server-side allowlist and remotes |
-| `BombPlacementValidator.lua` | Example objective-action validation helper | Requires game-specific integration and review before use |
-| `WeaponValidator.lua`, `AimObserver.lua` | Example combat validation/observation modules | Not enabled automatically; integrate only with trusted server-owned game state |
+| `AntiCheatConfig.lua` | Admin UserId allowlist | Only trusted account IDs belong here |
+| `AntiNoclipServer.server.lua` | Server-observed movement anomalies | Heuristic; map and movement-specific false positives are possible |
+| `FlightObserver.lua` | Sustained airborne-state observation | Legitimate movement and map mechanics need testing |
+| `RemoteEventGuard.lua` | Token-bucket rate limiting and basic argument validation | Each event handler must still validate game rules and permissions |
+| `ViolationTracker.lua` | Bounded in-memory observation history | Session-only; records expire after five minutes and are lost at server shutdown |
+| `AntiCheatDashboard.client.lua` | Admin observation dashboard | Server-side allowlist remains authoritative |
 
-## Critical limitation: visibility is not confidentiality
+## Optional visual experiment
 
-The visibility modules change what a normal client renders. They do **not** prevent a modified client from inspecting character instances or replicated positions. Do not describe this as guaranteed anti-wallhack protection. For sensitive information, design replication and server-side state so clients do not receive data they should not know.
+`VisibilityCuller.lua` and `VisibilityCuller.client.lua` are separate presentation experiments and are **not started by the core movement script**. They only change what a normal client renders; they do not prevent a modified client from inspecting replicated character data. Do not treat them as a secure confidentiality or anti-wallhack boundary.
+
+## Other game-specific examples
+
+The repository may also contain objective or combat-related sample modules. They are not enabled by the general infrastructure and are not validated for your particular experience. They require separate review against the real server-owned game state before any use.
 
 ## Installation layout
 
-Place server-only ModuleScripts and Scripts in `ServerScriptService`:
+Place these server-only scripts in `ServerScriptService`:
 
-- `AntiCheatConfig`
-- `ViolationTracker`
-- `RemoteEventGuard`
-- `FlightObserver`
-- `VisibilityCuller`
-- `AntiNoclipServer`
+- `AntiCheatConfig` (ModuleScript)
+- `ViolationTracker` (ModuleScript)
+- `RemoteEventGuard` (ModuleScript)
+- `FlightObserver` (ModuleScript)
+- `AntiNoclipServer` (Script)
 
-Place the LocalScripts in `StarterPlayer > StarterPlayerScripts`:
+Place `AntiCheatDashboard.client.lua` in `StarterPlayer > StarterPlayerScripts` as a LocalScript.
 
-- `AntiCheatDashboard.client.lua`
-- `VisibilityCuller.client.lua`
-
-The server creates the `AntiCheatRemotes` folder and its required remotes at runtime. Do not create duplicate remotes manually.
+The server creates `ReplicatedStorage.AntiCheatRemotes` and the dashboard remotes at runtime. Do not create duplicates manually.
 
 ## Configuration
 
 1. Open `AntiCheatConfig.lua`.
-2. Replace the sample admin UserId with your own trusted Roblox UserId.
-3. Keep the allowlist server-side. Never accept admin status from a LocalScript or RemoteEvent argument.
+2. Keep only trusted numeric Roblox UserIds in the admin allowlist.
+3. Never accept admin status from a LocalScript or remote argument.
 4. Keep observation-only behavior while testing.
-5. Set legitimate movement exemptions from trusted server code only.
+5. Set movement exemptions only from trusted server code.
 
 ## Before publishing
 
 - Read `INTEGRATION-GUIDE.md`.
 - Complete `STUDIO-TEST-CHECKLIST.md`.
-- Connect every client-triggered action to server-side validation.
+- Connect every relevant client-triggered operation to server-side validation.
 - Test with multiple Studio clients and simulated latency.
-- Confirm that legitimate movement, respawns, vehicles, ladders, knockback, and map geometry do not create repeated false positives.
-- Review all game-specific modules. This repository cannot infer your actual round, team, objective, inventory, or character systems.
+- Test respawns, approved movement, vehicles, ladders, knockback, and map geometry.
+- Review all game-specific modules separately. This repository cannot infer your round, team, inventory, or character systems.
 
 ## Evidence and reports
 
-- `AC-01-noclip.md` and related reports distinguish suspected behavior from confirmed findings.
-- Screenshots alone are not sufficient to establish a cheat or identify its cause.
+- Treat screenshots as leads, not conclusive proof.
 - Keep original evidence and authorized server logs when investigating incidents.
+- Do not automatically punish players based on one heuristic flag.
 
 ## References
 
