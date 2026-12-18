@@ -25,6 +25,10 @@ A server-first defensive framework for Roblox experiences. The default response 
 | `ViolationTracker.lua` | Bounded in-memory observation history | Session-only; records expire after five minutes and are lost at server shutdown |
 | `AntiCheatDashboard.client.lua` | Admin observation dashboard | Server-side allowlist remains authoritative |
 
+## Anomaly detection coverage
+
+See [`ANOMALY-CATALOG.md`](ANOMALY-CATALOG.md) for the active observation codes, known limitations, review workflow, and report template. The catalog also lists features that are not part of the active core.
+
 ## Optional visual experiment
 
 `VisibilityCuller.lua` and `VisibilityCuller.client.lua` are separate presentation experiments and are **not started by the core movement script**. They only change what a normal client renders; they do not prevent a modified client from inspecting replicated character data. Do not treat them as a secure confidentiality or anti-wallhack boundary.
