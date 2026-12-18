@@ -125,14 +125,16 @@ end
 local function checkPlayer(player: Player)
 	local character = player.Character
 	if not character or isExempt(character) then
-		previousSamples[player] = nil
+		-- Clear both movement and airborne history during respawns/exemptions.
+		-- Otherwise a stale airborne timer could trigger immediately after an exemption ends.
+		resetPlayerSamples(player)
 		return
 	end
 
 	local root = character:FindFirstChild("HumanoidRootPart")
 	local humanoid = character:FindFirstChildOfClass("Humanoid")
 	if not root or not root:IsA("BasePart") or not humanoid or humanoid.Health <= 0 then
-		previousSamples[player] = nil
+		resetPlayerSamples(player)
 		return
 	end
 
