@@ -26,6 +26,7 @@ type PlayerSample = {
 local previousSamples: {[Player]: PlayerSample} = {}
 local lastFlagAt: {[Player]: {[string]: number}} = {}
 local characterConnections: {[Player]: RBXScriptConnection} = {}
+local humanoidDeathConnections: {[Player]: RBXScriptConnection} = {}
 local elapsed = 0
 
 local sharedRayParams = RaycastParams.new()
@@ -89,23 +90,35 @@ local function resetPlayerSamples(player: Player)
 	FlightObserver.ClearPlayer(player)
 end
 
+local function bindCharacter(player: Player, character: Model)
+	resetPlayerSamples(player)
+
+	local humanoid = character:WaitForChild("Humanoid", 10)
+	if not humanoid or not humanoid:IsA("Humanoid") or not player.Parent or player.Character ~= character then
+		return
+	end
+
+	local oldDeathConnection = humanoidDeathConnections[player]
+	if oldDeathConnection then
+		oldDeathConnection:Disconnect()
+	end
+
+	humanoidDeathConnections[player] = humanoid.Died:Connect(function()
+		resetPlayerSamples(player)
+	end)
+end
+
 local function bindPlayer(player: Player)
 	if characterConnections[player] then
 		characterConnections[player]:Disconnect()
 	end
 
 	characterConnections[player] = player.CharacterAdded:Connect(function(character)
-		resetPlayerSamples(player)
-		local humanoid = character:WaitForChild("Humanoid", 10)
-		if humanoid and humanoid:IsA("Humanoid") then
-			humanoid.Died:Connect(function()
-				resetPlayerSamples(player)
-			end)
-		end
+		task.spawn(bindCharacter, player, character)
 	end)
 
 	if player.Character then
-		resetPlayerSamples(player)
+		task.spawn(bindCharacter, player, player.Character)
 	end
 end
 
@@ -213,6 +226,11 @@ Players.PlayerRemoving:Connect(function(player)
 	if connection then
 		connection:Disconnect()
 		characterConnections[player] = nil
+	end
+	local deathConnection = humanoidDeathConnections[player]
+	if deathConnection then
+		deathConnection:Disconnect()
+		humanoidDeathConnections[player] = nil
 	end
 	-- Violation records intentionally remain available for the rest of this server session.
 end)
