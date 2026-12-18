@@ -35,6 +35,14 @@ Complete this checklist in a private test place before enabling the system in a 
 - [ ] High latency does not create repeated false positives.
 - [ ] Map edges, stairs, slopes, moving platforms, and narrow passages are tested.
 
+## Anomaly catalog review
+- [ ] AC-01 observations are compared against actual map geometry and ordinary movement.
+- [ ] AC-03 approved server-authorized teleports are not treated as suspicious after integration.
+- [ ] AC-04 legitimate sprinting, vehicles, knockback, and physics impulses are tested.
+- [ ] AC-05 falling, launch pads, elevators, swimming, and custom movement are tested.
+- [ ] Remote schema/type/rate-limit records are enabled only on the intended server handlers.
+- [ ] Reviewers understand that aim, weapon, objective, and persistent cross-server detection are not part of the active core.
+
 ## Observation records
 - [ ] A player's recent records remain visible after that player leaves.
 - [ ] Records expire after the configured retention window.
