@@ -58,8 +58,19 @@ local function isFiniteCFrame(value: any): boolean
 	return true
 end
 
+local VALID_EXPECTED_TYPES: {[string]: boolean} = {
+	finiteNumber = true,
+	number = true, -- Backward-compatible alias; still rejects NaN and infinities.
+	Vector3 = true,
+	CFrame = true,
+	string = true,
+	table = true,
+	boolean = true,
+	Instance = true,
+}
+
 local function typeMatches(value: any, expected: string, maxStringLength: number, maxTableEntries: number): boolean
-	if expected == "finiteNumber" then
+	if expected == "finiteNumber" or expected == "number" then
 		return isFiniteNumber(value)
 	elseif expected == "Vector3" then
 		return isFiniteVector3(value)
@@ -144,8 +155,21 @@ function RemoteEventGuard.Check(player: Player, remoteKey: string, args: {[any]:
 	if activeRule.argumentTypes ~= nil and typeof(activeRule.argumentTypes) ~= "table" then
 		return reject(player, shouldLog, "AC-REMOTE-CONFIG", "Invalid argument type rules.", remoteKey)
 	end
-	if activeRule.argumentTypes and #activeRule.argumentTypes > MAX_ARGUMENTS then
-		return reject(player, shouldLog, "AC-REMOTE-CONFIG", "Too many argument type rules.", remoteKey)
+	if activeRule.argumentTypes then
+		if #activeRule.argumentTypes > MAX_ARGUMENTS then
+			return reject(player, shouldLog, "AC-REMOTE-CONFIG", "Too many argument type rules.", remoteKey)
+		end
+		for index, expectedType in ipairs(activeRule.argumentTypes) do
+			if typeof(expectedType) ~= "string" or not VALID_EXPECTED_TYPES[expectedType] then
+				return reject(
+					player,
+					shouldLog,
+					"AC-REMOTE-CONFIG",
+					string.format("Unsupported argument type rule at index %d.", index),
+					remoteKey
+				)
+			end
+		end
 	end
 
 	local key = tostring(player.UserId) .. ":" .. remoteKey

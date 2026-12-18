@@ -51,7 +51,7 @@ remote.OnServerEvent:Connect(function(player: Player, ...)
 end)
 ```
 
-The guard checks request frequency and basic argument shape. It does not decide whether an action is allowed in your game. Table arguments are only size-limited and shallow-checked; define and validate each application's actual schema in its server handler.
+The guard checks request frequency and basic argument shape. Numeric rules accept `finiteNumber` or the backward-compatible `number` alias; both reject NaN and infinities. Supported argument rules are `finiteNumber`, `number`, `Vector3`, `CFrame`, `string`, `table`, `boolean`, and `Instance`; unsupported rule names are rejected as configuration errors. It does not decide whether an action is allowed in your game. Table arguments are only size-limited and shallow-checked; define and validate each application's actual schema in its server handler.
 
 ## 4. Movement exemptions
 
