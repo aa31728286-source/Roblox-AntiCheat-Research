@@ -21,7 +21,9 @@ Complete this checklist in a private test place before enabling the system in a 
 - [ ] Unpacked argument tables are rejected.
 - [ ] Wrong argument counts are rejected.
 - [ ] Wrong argument types are rejected.
-- [ ] NaN and infinite numeric, Vector3, and CFrame values are rejected.
+- [ ] Unsupported configured argument type names are rejected as configuration errors.
+- [ ] Both `finiteNumber` and the backward-compatible `number` rule reject NaN and infinite values.
+- [ ] NaN and infinite components inside Vector3 and CFrame values are rejected.
 - [ ] Oversized strings and tables are rejected.
 - [ ] Repeated requests are rate-limited.
 - [ ] Every server handler independently validates permissions and game state.
