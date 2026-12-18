@@ -1,6 +1,6 @@
 # Integration Guide
 
-This guide covers the general server-side anti-cheat modules. It does not replace integration with your experience's real server-owned systems.
+This guide covers the general anti-cheat infrastructure. It does not replace integration with the experience's real server-owned systems.
 
 ## 1. Studio placement
 
@@ -9,14 +9,14 @@ This guide covers the general server-side anti-cheat modules. It does not replac
 - `ViolationTracker` (ModuleScript)
 - `RemoteEventGuard` (ModuleScript)
 - `FlightObserver` (ModuleScript)
-- `VisibilityCuller` (ModuleScript)
 - `AntiNoclipServer` (Script)
 
 **StarterPlayer > StarterPlayerScripts** (client):
 - `AntiCheatDashboard.client.lua` (LocalScript)
-- `VisibilityCuller.client.lua` (LocalScript)
 
-The server movement script creates `ReplicatedStorage.AntiCheatRemotes` and the dashboard/visibility remotes. Do not add duplicate instances.
+The movement script creates `ReplicatedStorage.AntiCheatRemotes` and the dashboard remotes. Do not add duplicate instances.
+
+The optional visibility experiment is not started by the core movement script. Do not install it as a security control.
 
 ## 2. Admin allowlist
 
@@ -46,12 +46,12 @@ remote.OnServerEvent:Connect(function(player: Player, ...)
         return
     end
 
-    -- Validate permission, player state, distance, ownership, and game context
-    -- against server-owned state before changing anything.
+    -- Independently validate permission, player state, ownership,
+    -- distance, and game context using server-owned state.
 end)
 ```
 
-The guard checks request frequency and basic argument shape. It does not decide whether an action is allowed in your game.
+The guard checks request frequency and basic argument shape. It does not decide whether an action is allowed in your game. Table arguments are only size-limited and shallow-checked; define and validate each application's actual schema in its server handler.
 
 ## 4. Movement exemptions
 
@@ -69,26 +69,22 @@ end)
 
 Use the shortest exemption window that matches the legitimate server-authorized movement. Ensure cleanup also occurs if the character dies or the action is cancelled.
 
-## 5. Visibility presentation
-
-The server-side `VisibilityCuller` sends visibility changes to each client. The LocalScript changes `LocalTransparencyModifier` for presentation.
-
-**This is not a secure anti-wallhack boundary.** Character instances and replicated data may still be inspected by modified clients. Do not rely on client hiding to protect hidden information.
-
-## 6. Observation dashboard
+## 5. Observation dashboard and records
 
 The server creates:
 - `GetViolationSnapshot`
 - `ClearViolationRecords`
 
-Both endpoints check `AntiCheatConfig.AdminUserIds` on the server. The tracker is in-memory only: records disappear when the server shuts down, and player records are cleared when that player leaves. Do not treat it as a persistent evidence archive.
+Both endpoints check `AntiCheatConfig.AdminUserIds` on the server.
 
-## 7. Game-specific integration
+The tracker retains a bounded recent history for the rest of the current server session, including after a player leaves. Records expire after five minutes, and all records are lost when the server shuts down. This is not a persistent evidence archive.
 
-Any objective, inventory, shop, round, team, or combat system must derive permissions and state from server-owned services. Never pass trusted booleans such as `teamAllowed`, `roundActive`, or `hasItem` from the client.
+## 6. Game-specific integration
 
-The example modules are helpers, not complete replacements for your game's existing handlers. In particular, do not copy placeholder callbacks that always return true.
+Any inventory, shop, round, team, or other gameplay system must derive permissions and state from server-owned services. Never pass trusted booleans from the client.
 
-## 8. Required testing
+The example modules are helpers, not complete replacements for existing handlers. Do not copy placeholder callbacks that always return true.
+
+## 7. Required testing
 
 Follow `STUDIO-TEST-CHECKLIST.md` before publishing. Keep the response mode observation-only until false-positive rates are understood.
