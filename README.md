@@ -1,44 +1,81 @@
-# Roblox 戰術爆破防作弊研究專案
+# Roblox Anti-Cheat Research
 
-本專案探討如何在 Roblox 戰術射擊玩法中，建立以伺服器為最終仲裁者的多層次防作弊架構，並預設採用「僅記錄與拒絕異常封包」的保守策略以降低誤判風險。
+A server-first defensive framework for Roblox experiences. The default response mode is **observe and reject invalid requests**. It does not automatically kick, ban, or teleport players.
 
-## 防禦架構與研究重點
+> **Important:** This repository is a set of integration modules and examples, not a drop-in anti-cheat product. Each module must be connected to the experience's real server-owned game systems and tested in Roblox Studio before release.
 
-* **物理與位移驗證（AC-01 ~ AC-05）**：針對穿牆移動、瞬移、水平超速與滯空飛行進行伺服器端射線及速度檢查，並透過狀態標記排除爬梯與合法位移技能。
-* **對戰與槍械判定（AC-06）**：獨立控管彈匣容量、射速冷卻與 4 秒裝包／7 秒拆包進度；透過角速度與反應時間統計分析自瞄與自動扳機行為。
-* **空間剔除與封包防護**：於伺服器計算玩家視線，隱藏牆後敵對目標以削弱透視外掛效益；同時利用令牌桶限流過濾異常參數與封包洪水。
+## Security principles
 
-# 戰術射擊遊戲伺服器防作弊整合研究報告
+- Treat every client-provided value as untrusted.
+- Keep permissions, progression, action timing, and authoritative state on the server.
+- Validate remote argument types, structure, numeric bounds, permissions, distance, and action context.
+- Rate-limit all client-triggerable server operations.
+- Record suspicious behavior as evidence, not proof.
+- Prefer reversible mitigation and manual review over automatic punishment.
+- Keep admin-only tools behind server-side UserId allowlists.
 
-本文件統整本專案的核心防禦架構、六大作弊手法分析（AC-01 至 AC-06）、空間剔除防透視設計與上線測試標準，採用純伺服器權威與保守觀察策略以降低誤判風險。
+## Included modules
 
-## 一、核心漏洞與防禦機制總覽
+| File | Purpose | Status / limitation |
+|---|---|---|
+| `AntiCheatConfig.lua` | Admin UserId allowlist | Configure with trusted account IDs only |
+| `AntiNoclipServer.server.lua` | Server-observed movement, teleport, speed and flight observations | Heuristic; tune for the actual map and movement abilities |
+| `FlightObserver.lua` | Sustained airborne-state observation | Requires exemptions for legitimate movement and map mechanics |
+| `RemoteEventGuard.lua` | Token-bucket rate limiting and basic argument checks | Call from every relevant server remote handler |
+| `ViolationTracker.lua` | Bounded in-memory observation records | Records are not persistent and are cleared when a player leaves |
+| `VisibilityCuller.lua` | Server-side line-of-sight visibility state | Sends presentation updates; does not stop replication of character data |
+| `VisibilityCuller.client.lua` | Local visual hiding/restoration | Cosmetic only; not a security boundary |
+| `AntiCheatDashboard.client.lua` | Admin observation dashboard | Requires server-side allowlist and remotes |
+| `BombPlacementValidator.lua` | Example objective-action validation helper | Requires game-specific integration and review before use |
+| `WeaponValidator.lua`, `AimObserver.lua` | Example combat validation/observation modules | Not enabled automatically; integrate only with trusted server-owned game state |
 
-1. **穿牆移動（AC-01）**：作弊者移除本地物件碰撞直接穿牆。伺服器定期於相鄰座標間發射射線，偵測路徑是否穿透實體幾何並攔截非法位移。
-2. **爆破進度驗證（AC-02）**：防範隔牆放包與秒裝秒拆。伺服器嚴格核對 4 秒安裝、7 秒拆除與 3.5 秒半拆鎖定時間，同時檢查目標距離、地面支撐與視線遮擋。
-3. **異常瞬移（AC-03）**：針對單幀座標突變，伺服器比對合理位移上限，非技能豁免狀態下的超長距離跳躍一律駁回並寫入觀察日誌。
-4. **水平超速（AC-04）**：為避免高台跳落自由落體觸發誤判，系統僅計算 XZ 水平面速率，保留延遲緩衝並結合滑動時間窗累積判定。
-5. **飛行與滯空（AC-05）**：採用腳底球體射線檢測掩體邊緣支撐，搭配累計離地計時器抓出上下波動飛行外掛，並自動排除爬梯狀態。
-6. **統計學自瞄與自動扳機（AC-06）**：於伺服器長期追蹤開火前瞬間拉槍角速度、足夠樣本下的爆頭比例，以及敵人進入視野後的神經反應時間（過濾低於人類極限的異常開火）。
+## Critical limitation: visibility is not confidentiality
 
-## 二、進階空間剔除與封包防護
+The visibility modules change what a normal client renders. They do **not** prevent a modified client from inspecting character instances or replicated positions. Do not describe this as guaranteed anti-wallhack protection. For sensitive information, design replication and server-side state so clients do not receive data they should not know.
 
-* **防透視空間剔除**：伺服器結合視野錐與多點射線計算敵我可視狀態，將厚牆後目標同步至客戶端進行本地隱藏，使透視外掛無法讀取牆後敵人座標，並排除玻璃等半透明掩體干擾。
-* **通訊限流與武器權威**：遠端事件一律先經令牌桶演算法過濾洗封包與畸形參數，再由伺服器獨立核對彈匣存量、射速冷卻、延遲補償與穿牆傷害衰減。
+## Installation layout
 
-## 三、部署與測試驗收標準
+Place server-only ModuleScripts and Scripts in `ServerScriptService`:
 
-* **安全隔離原則**：所有判定邏輯皆運行於伺服器端，管理員監控面板僅限白名單帳號查詢，且角色施放衝刺或受擊退時須由伺服器暫時開啟屬性豁免。
-* **多開延遲壓測**：上線前應於模擬 100ms 至 200ms 網路延遲環境下完成對戰驗證，確保高延遲與合法位移操作不會觸發誤鎖。
+- `AntiCheatConfig`
+- `ViolationTracker`
+- `RemoteEventGuard`
+- `FlightObserver`
+- `VisibilityCuller`
+- `AntiNoclipServer`
 
-## 儲存庫組成概覽
+Place the LocalScripts in `StarterPlayer > StarterPlayerScripts`:
 
-* **伺服器端邏輯（共 10 份 Lua 腳本）**：放置於 `ServerScriptService`，包含核心設定模組（`AntiCheatConfig`）、移動與穿牆主控（`AntiNoclipServer`）、空間剔除（`VisibilityCuller`）以及其餘 7 份武器、爆破與通訊驗證腳本。
-* **客戶端介面與渲染（共 2 份 LocalScript）**：放置於 `StarterPlayerScripts`，負責管理員白名單即時監控面板與本地目標隱藏處理。
-* **漏洞研究報告（共 8 份 Markdown）**：收錄系統整合指南、爆破驗證設計，以及 `AC-01` 至 `AC-06` 共六大類作弊手法的原理與防禦分析。
+- `AntiCheatDashboard.client.lua`
+- `VisibilityCuller.client.lua`
 
-## 部署與測試建議
+The server creates the `AntiCheatRemotes` folder and its required remotes at runtime. Do not create duplicate remotes manually.
 
-1. 依上述對應資料夾將所有模組與腳本匯入 Roblox Studio。
-2. 於設定模組內填入管理員帳號的 `UserId` 白名單，並開啟 Studio 多開測試模式模擬網路延遲與門檻微調。
-3. 遊戲內任何角色執行衝刺、傳送或受擊退時，應由受信任的伺服器腳本暫時賦予移動豁免屬性，動作結束後再行解除。
+## Configuration
+
+1. Open `AntiCheatConfig.lua`.
+2. Replace the sample admin UserId with your own trusted Roblox UserId.
+3. Keep the allowlist server-side. Never accept admin status from a LocalScript or RemoteEvent argument.
+4. Keep observation-only behavior while testing.
+5. Set legitimate movement exemptions from trusted server code only.
+
+## Before publishing
+
+- Read `INTEGRATION-GUIDE.md`.
+- Complete `STUDIO-TEST-CHECKLIST.md`.
+- Connect every client-triggered action to server-side validation.
+- Test with multiple Studio clients and simulated latency.
+- Confirm that legitimate movement, respawns, vehicles, ladders, knockback, and map geometry do not create repeated false positives.
+- Review all game-specific modules. This repository cannot infer your actual round, team, objective, inventory, or character systems.
+
+## Evidence and reports
+
+- `AC-01-noclip.md` and related reports distinguish suspected behavior from confirmed findings.
+- Screenshots alone are not sufficient to establish a cheat or identify its cause.
+- Keep original evidence and authorized server logs when investigating incidents.
+
+## References
+
+- [Roblox: Securing the client-server boundary](https://create.roblox.com/docs/scripting/security/client-server-boundary)
+- [Roblox: Security and cheat mitigation tactics](https://create.roblox.com/docs/scripting/security/security-tactics)
+- [Roblox: Server-side detection and consequencing](https://create.roblox.com/docs/scripting/security/server-side-detection)
