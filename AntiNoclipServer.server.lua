@@ -12,7 +12,8 @@ local AntiCheatConfig = require(ServerScriptService:WaitForChild("AntiCheatConfi
 local FlightObserver = require(ServerScriptService:WaitForChild("FlightObserver"))
 
 local SAMPLE_INTERVAL = 0.20
-local MIN_MOVE_DISTANCE = 1.2 -- 降低最小檢測距離，防止慢速微穿牆繞過
+local MAX_SAMPLE_GAP = 1.5 -- Ignore long scheduling/network gaps instead of treating them as movement evidence.
+local MIN_MOVE_DISTANCE = 1.2
 local SUSPECTED_TELEPORT_DISTANCE = 80
 local SUSPECTED_SPEED = 40
 local FLAG_COOLDOWN = 3
@@ -24,9 +25,10 @@ type PlayerSample = {
 
 local previousSamples: {[Player]: PlayerSample} = {}
 local lastFlagAt: {[Player]: {[string]: number}} = {}
+local characterConnections: {[Player]: RBXScriptConnection} = {}
+local humanoidDeathConnections: {[Player]: RBXScriptConnection} = {}
 local elapsed = 0
 
--- 建立共用的 RaycastParams，避免每 0.2 秒重複建立物件耗費伺服器記憶體
 local sharedRayParams = RaycastParams.new()
 sharedRayParams.FilterType = Enum.RaycastFilterType.Exclude
 sharedRayParams.IgnoreWater = true
@@ -68,7 +70,7 @@ end
 end
 
 local function isExempt(character: Model): boolean
-	-- Set this attribute only from trusted server-side game code during approved movement.
+	-- Only trusted server-side game code may set this attribute.
 	return character:GetAttribute("AntiCheatExempt") == true
 end
 
@@ -81,6 +83,43 @@ local function recordWithCooldown(player: Player, key: string, reason: string, d
 	flags[key] = now
 	lastFlagAt[player] = flags
 	ViolationTracker.Record(player, reason, details)
+end
+
+local function resetPlayerSamples(player: Player)
+	previousSamples[player] = nil
+	FlightObserver.ClearPlayer(player)
+end
+
+local function bindCharacter(player: Player, character: Model)
+	resetPlayerSamples(player)
+
+	local humanoid = character:WaitForChild("Humanoid", 10)
+	if not humanoid or not humanoid:IsA("Humanoid") or not player.Parent or player.Character ~= character then
+		return
+	end
+
+	local oldDeathConnection = humanoidDeathConnections[player]
+	if oldDeathConnection then
+		oldDeathConnection:Disconnect()
+	end
+
+	humanoidDeathConnections[player] = humanoid.Died:Connect(function()
+		resetPlayerSamples(player)
+	end)
+end
+
+local function bindPlayer(player: Player)
+	if characterConnections[player] then
+		characterConnections[player]:Disconnect()
+	end
+
+	characterConnections[player] = player.CharacterAdded:Connect(function(character)
+		task.spawn(bindCharacter, player, character)
+	end)
+
+	if player.Character then
+		task.spawn(bindCharacter, player, player.Character)
+	end
 end
 
 local function checkPlayer(player: Player)
@@ -116,15 +155,16 @@ local function checkPlayer(player: Player)
 		return
 	end
 
-	local deltaTime = math.max(now - previous.timestamp, 0.001)
+	local deltaTime = now - previous.timestamp
+	if deltaTime <= 0 or deltaTime > MAX_SAMPLE_GAP then
+		return
+	end
+
 	local displacement = currentPosition - previous.position
 	local distance = displacement.Magnitude
-
-	-- 改用水平距離（X, Z 軸）計算移動速度，避免從高處自由落體跳下時被誤判為加速外掛
 	local horizontalDistance = Vector3.new(displacement.X, 0, displacement.Z).Magnitude
 	local horizontalSpeed = horizontalDistance / deltaTime
 
-	-- AC-03: large server-observed position changes. Legitimate teleports must use AntiCheatExempt.
 	if distance >= SUSPECTED_TELEPORT_DISTANCE then
 		recordWithCooldown(
 			player,
@@ -135,7 +175,6 @@ local function checkPlayer(player: Player)
 		return
 	end
 
-	-- AC-04: unusually high horizontal movement speed. This is a review signal, not proof of cheating.
 	if horizontalSpeed >= SUSPECTED_SPEED then
 		recordWithCooldown(
 			player,
@@ -149,15 +188,9 @@ local function checkPlayer(player: Player)
 		return
 	end
 
-	-- 更新排除名單為當前玩家角色，並移除會造成貼牆誤判的 RAY_PADDING
 	sharedRayParams.FilterDescendantsInstances = { character }
-	local result = Workspace:Raycast(
-		previous.position,
-		displacement,
-		sharedRayParams
-	)
+	local result = Workspace:Raycast(previous.position, displacement, sharedRayParams)
 
-	-- 額外確認 CanQuery，過濾掉純視覺裝飾用、無實際物理碰撞判定的零件
 	if result and result.Instance:IsA("BasePart") and result.Instance.CanCollide and result.Instance.CanQuery then
 		recordWithCooldown(
 			player,
@@ -166,6 +199,11 @@ local function checkPlayer(player: Player)
 			string.format("distance=%.2f hit=%s material=%s", distance, result.Instance:GetFullName(), tostring(result.Material))
 		)
 	end
+end
+
+Players.PlayerAdded:Connect(bindPlayer)
+for _, player in ipairs(Players:GetPlayers()) do
+	bindPlayer(player)
 end
 
 RunService.Heartbeat:Connect(function(deltaTime)
@@ -181,12 +219,20 @@ RunService.Heartbeat:Connect(function(deltaTime)
 end)
 
 Players.PlayerRemoving:Connect(function(player)
+	resetPlayerSamples(player)
 	previousSamples[player] = nil
 	lastFlagAt[player] = nil
-	FlightObserver.ClearPlayer(player)
-	ViolationTracker.Clear(player)
+	local connection = characterConnections[player]
+	if connection then
+		connection:Disconnect()
+		characterConnections[player] = nil
+	end
+	local deathConnection = humanoidDeathConnections[player]
+	if deathConnection then
+		deathConnection:Disconnect()
+		humanoidDeathConnections[player] = nil
+	end
+	-- Violation records intentionally remain available for the rest of this server session.
 end)
 
 print("[AntiCheat] AC-01, AC-03, AC-04, AC-05 movement observations and admin endpoints started.")
-local VisibilityCuller = require(ServerScriptService:WaitForChild("VisibilityCuller"))
-VisibilityCuller.Start()

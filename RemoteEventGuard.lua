@@ -1,6 +1,6 @@
 --!strict
--- Enhanced server-side RemoteEvent guard with Token Bucket rate limiting & strict schema checks.
--- 增強版伺服器端通訊防護：具備令牌桶防突發頻率限制、精確參數長度檢查與防超長字串攻擊。
+-- Server-side RemoteEvent request guard.
+-- This validates request shape and rate only; each handler must validate game rules and authority.
 
 local Players = game:GetService("Players")
 local ServerScriptService = game:GetService("ServerScriptService")
@@ -10,7 +10,10 @@ local RemoteEventGuard = {}
 
 local DEFAULT_WINDOW = 5
 local DEFAULT_MAX_REQUESTS = 20
-local MAX_STRING_LENGTH = 256 -- 防止外掛傳送數十萬字元的超長字串癱瘓伺服器記憶體
+local MAX_ARGUMENTS = 16
+local MAX_STRING_LENGTH = 256
+local MAX_TABLE_ENTRIES = 32
+local MAX_REMOTE_KEY_LENGTH = 80
 
 type TokenBucket = {
 	tokens: number,
@@ -25,53 +28,131 @@ export type Rule = {
 	argumentCount: number?,
 	argumentTypes: {string}?,
 	maxStringLength: number?,
-	logViolations: boolean?, -- 若設為 true，被攔截時自動寫入 ViolationTracker
+	maxTableEntries: number?,
+	logViolations: boolean?,
 }
 
-local function typeMatches(value: any, expected: string, maxStrLen: number): boolean
-	if expected == "finiteNumber" then
-		return typeof(value) == "number"
-			and value == value
-			and value > -math.huge
-			and value < math.huge
+local function isFiniteNumber(value: any): boolean
+	return typeof(value) == "number"
+		and value == value
+		and value > -math.huge
+		and value < math.huge
+end
+
+local function isFiniteVector3(value: any): boolean
+	return typeof(value) == "Vector3"
+		and isFiniteNumber(value.X)
+		and isFiniteNumber(value.Y)
+		and isFiniteNumber(value.Z)
+end
+
+local function isFiniteCFrame(value: any): boolean
+	if typeof(value) ~= "CFrame" then
+		return false
 	end
-	if expected == "Vector3" then
-		return typeof(value) == "Vector3"
-			and value.X == value.X and value.Y == value.Y and value.Z == value.Z
-			and math.abs(value.X) < math.huge
-			and math.abs(value.Y) < math.huge
-			and math.abs(value.Z) < math.huge
-	end
-	if expected == "CFrame" then
-		if typeof(value) ~= "CFrame" then
+	for _, component in ipairs({ value:GetComponents() }) do
+		if not isFiniteNumber(component) then
 			return false
 		end
-		local pos = value.Position
-		return pos.X == pos.X and pos.Y == pos.Y and pos.Z == pos.Z
-			and math.abs(pos.X) < math.huge
-			and math.abs(pos.Y) < math.huge
-			and math.abs(pos.Z) < math.huge
 	end
-	if expected == "string" then
-		return typeof(value) == "string" and #value <= maxStrLen
+	return true
+end
+
+local function typeMatches(value: any, expected: string, maxStringLength: number, maxTableEntries: number): boolean
+	if expected == "finiteNumber" then
+		return isFiniteNumber(value)
+	elseif expected == "Vector3" then
+		return isFiniteVector3(value)
+	elseif expected == "CFrame" then
+		return isFiniteCFrame(value)
+	elseif expected == "string" then
+		return typeof(value) == "string" and #value <= maxStringLength
+	elseif expected == "table" then
+		if typeof(value) ~= "table" then
+			return false
+		end
+		local count = 0
+		for key, item in pairs(value) do
+			count += 1
+			if count > maxTableEntries then
+				return false
+			end
+			if typeof(key) ~= "string" and typeof(key) ~= "number" then
+				return false
+			end
+			local itemType = typeof(item)
+			if itemType == "table" or itemType == "function" or itemType == "thread" then
+				return false
+			end
+		end
+		return true
 	end
 	return typeof(value) == expected
 end
 
--- 注意：呼叫端請使用 table.pack(...) 傳入 args，以防止外掛利用 nil 製造稀疏陣列繞過長度檢查
+local function reject(player: Player, shouldLog: boolean, code: string, message: string, remoteKey: string): (boolean, string)
+	if shouldLog then
+		ViolationTracker.Record(player, code, string.sub(remoteKey .. ": " .. message, 1, 300))
+	end
+	return false, message
+end
+
 function RemoteEventGuard.Check(player: Player, remoteKey: string, args: {[any]: any}, rule: Rule?): (boolean, string?)
+	if rule ~= nil and typeof(rule) ~= "table" then
+		return false, "Invalid rule configuration."
+	end
+
 	local activeRule: Rule = rule or {}
-	local windowSeconds = math.max(activeRule.windowSeconds or DEFAULT_WINDOW, 0.1)
-	local maxRequests = math.max(activeRule.maxRequests or DEFAULT_MAX_REQUESTS, 1)
-	local maxStrLen = activeRule.maxStringLength or MAX_STRING_LENGTH
 	local shouldLog = activeRule.logViolations == true
+
+	if typeof(remoteKey) ~= "string" or #remoteKey == 0 or #remoteKey > MAX_REMOTE_KEY_LENGTH then
+		return reject(player, shouldLog, "AC-REMOTE-SCHEMA", "Invalid remote key.", "unknown")
+	end
+	if typeof(args) ~= "table" then
+		return reject(player, shouldLog, "AC-REMOTE-SCHEMA", "Arguments must be a packed table.", remoteKey)
+	end
+
+	local actualArgCount = args.n
+	if not isFiniteNumber(actualArgCount) or actualArgCount % 1 ~= 0
+		or actualArgCount < 0 or actualArgCount > MAX_ARGUMENTS then
+		return reject(player, shouldLog, "AC-REMOTE-SCHEMA", "Use table.pack(...) with at most 16 arguments.", remoteKey)
+	end
+
+	local windowSeconds = activeRule.windowSeconds or DEFAULT_WINDOW
+	local maxRequests = activeRule.maxRequests or DEFAULT_MAX_REQUESTS
+	if not isFiniteNumber(windowSeconds) or windowSeconds <= 0
+		or not isFiniteNumber(maxRequests) or maxRequests < 1 or maxRequests % 1 ~= 0 then
+		return reject(player, shouldLog, "AC-REMOTE-CONFIG", "Invalid rate-limit configuration.", remoteKey)
+	end
+
+	local maxStringLength = activeRule.maxStringLength or MAX_STRING_LENGTH
+	local maxTableEntries = activeRule.maxTableEntries or MAX_TABLE_ENTRIES
+	if not isFiniteNumber(maxStringLength) or maxStringLength % 1 ~= 0
+		or maxStringLength < 1 or maxStringLength > MAX_STRING_LENGTH
+		or not isFiniteNumber(maxTableEntries) or maxTableEntries % 1 ~= 0
+		or maxTableEntries < 1 or maxTableEntries > MAX_TABLE_ENTRIES then
+		return reject(player, shouldLog, "AC-REMOTE-CONFIG", "Invalid argument size limits.", remoteKey)
+	end
+	if activeRule.argumentCount ~= nil and (
+		not isFiniteNumber(activeRule.argumentCount)
+		or activeRule.argumentCount % 1 ~= 0
+		or activeRule.argumentCount < 0
+		or activeRule.argumentCount > MAX_ARGUMENTS
+	) then
+		return reject(player, shouldLog, "AC-REMOTE-CONFIG", "Invalid expected argument count.", remoteKey)
+	end
+	if activeRule.argumentTypes ~= nil and typeof(activeRule.argumentTypes) ~= "table" then
+		return reject(player, shouldLog, "AC-REMOTE-CONFIG", "Invalid argument type rules.", remoteKey)
+	end
+	if activeRule.argumentTypes and #activeRule.argumentTypes > MAX_ARGUMENTS then
+		return reject(player, shouldLog, "AC-REMOTE-CONFIG", "Too many argument type rules.", remoteKey)
+	end
 
 	local key = tostring(player.UserId) .. ":" .. remoteKey
 	local now = os.clock()
 	local bucket = buckets[key]
+	local refillRate = maxRequests / math.max(windowSeconds, 0.1)
 
-	-- 令牌桶演算法：依時間平滑補充額度，徹底消除時間窗交界處的雙倍突發攻擊漏洞
-	local refillRate = maxRequests / windowSeconds
 	if not bucket then
 		bucket = { tokens = maxRequests, lastRefill = now }
 		buckets[key] = bucket
@@ -82,41 +163,28 @@ function RemoteEventGuard.Check(player: Player, remoteKey: string, args: {[any]:
 	end
 
 	if bucket.tokens < 1 then
-		if shouldLog then
-			ViolationTracker.Record(player, "AC-REMOTE-RATELIMIT", "Rate limit exceeded on " .. remoteKey)
-		end
-		return false, "Request rate limit exceeded."
+		return reject(player, shouldLog, "AC-REMOTE-RATELIMIT", "Request rate limit exceeded.", remoteKey)
 	end
 	bucket.tokens -= 1
 
-	-- 優先讀取 table.pack 產生的真實參數數量 (args.n)，防 nil 截斷繞過
-	local actualArgCount = if typeof(args.n) == "number" then args.n else #args
-
 	if activeRule.argumentCount ~= nil and actualArgCount ~= activeRule.argumentCount then
-		if shouldLog then
-			ViolationTracker.Record(player, "AC-REMOTE-SCHEMA", "Unexpected arg count on " .. remoteKey)
-		end
-		return false, "Unexpected argument count."
+		return reject(player, shouldLog, "AC-REMOTE-SCHEMA", "Unexpected argument count.", remoteKey)
 	end
 
 	if activeRule.argumentTypes then
 		if actualArgCount ~= #activeRule.argumentTypes then
-			if shouldLog then
-				ViolationTracker.Record(player, "AC-REMOTE-SCHEMA", "Arg count mismatch on " .. remoteKey)
-			end
-			return false, "Unexpected argument count."
+			return reject(player, shouldLog, "AC-REMOTE-SCHEMA", "Argument type rule count mismatch.", remoteKey)
 		end
 		for index = 1, #activeRule.argumentTypes do
 			local expectedType = activeRule.argumentTypes[index]
-			if not typeMatches(args[index], expectedType, maxStrLen) then
-				if shouldLog then
-					ViolationTracker.Record(
-						player,
-						"AC-REMOTE-TYPE",
-						string.format("Invalid arg #%d on %s (expected %s)", index, remoteKey, expectedType)
-					)
-				end
-				return false, "Invalid argument type at index " .. tostring(index) .. "."
+			if not typeMatches(args[index], expectedType, maxStringLength, maxTableEntries) then
+				return reject(
+					player,
+					shouldLog,
+					"AC-REMOTE-TYPE",
+					string.format("Invalid argument #%d (expected %s).", index, expectedType),
+					remoteKey
+				)
 			end
 		end
 	end
@@ -133,7 +201,6 @@ function RemoteEventGuard.ClearPlayer(player: Player)
 	end
 end
 
--- 自動綁定玩家離線清理，確保不會發生記憶體洩漏
 Players.PlayerRemoving:Connect(RemoteEventGuard.ClearPlayer)
 
 return RemoteEventGuard
