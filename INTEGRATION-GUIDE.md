@@ -85,6 +85,33 @@ Any inventory, shop, round, team, or other gameplay system must derive permissio
 
 The example modules are helpers, not complete replacements for existing handlers. Do not copy placeholder callbacks that always return true.
 
-## 7. Required testing
+## 7. Bomb validator integration (AC-02)
+
+Place `BombPlacementValidator.lua` as a ModuleScript in `ServerScriptService`. Call it only from the existing server-owned bomb handlers.
+
+Important:
+- Build `PlacementContext` and `DefuseContext` on the server from the authoritative round, team, inventory, and objective-zone services. Never accept these fields from the client.
+- On successful `CompletePlant`, the existing server handler must create/activate the bomb itself. A successful validator return does not create the objective.
+- On successful `CompleteDefuse`, the existing server handler must resolve the planted objective and end the round itself.
+- Call `BombPlacementValidator.ResetRound()` from the server round controller at every round start and end. This is required because half-defuse progress is scoped to the single active bomb round.
+- Call `CancelAction(player)` when the player releases/cancels the interaction. The module also clears a player's state when they leave.
+
+Example round-controller reset:
+
+```lua
+local Validator = require(ServerScriptService:WaitForChild("BombPlacementValidator"))
+
+local function onRoundStarting()
+    Validator.ResetRound()
+    -- Continue the existing server-owned round setup.
+end
+
+local function onRoundEnding()
+    Validator.ResetRound()
+    -- Continue the existing server-owned round cleanup.
+end
+```
+
+## 8. Required testing
 
 Follow `STUDIO-TEST-CHECKLIST.md` before publishing. Keep the response mode observation-only until false-positive rates are understood.
