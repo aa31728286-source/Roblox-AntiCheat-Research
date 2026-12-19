@@ -1,6 +1,7 @@
 --!strict
--- VALORANT-style Server-Authoritative Spike/Bomb Plant & Defuse Validator
--- 專為類《特戰英豪》爆破模式設計的伺服器端裝包、拆包、讀條與防穿牆驗證模組
+-- Server-side bomb plant/defuse validation.
+-- Call these functions only from trusted server handlers. The client must never
+-- provide round state, team permission, inventory state, or the zone callback.
 
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
@@ -10,30 +11,47 @@ local ViolationTracker = require(ServerScriptService:WaitForChild("ViolationTrac
 
 local BombPlacementValidator = {}
 
--- 《特戰英豪》標準爆破數值設定
-local PLANT_DURATION = 4.0          -- 裝包所需時間（4 秒）
-local DEFUSE_DURATION = 7.0         -- 完整拆包所需時間（7 秒）
-local HALF_DEFUSE_RATIO = 0.5       -- 半拆進度比例（3.5 秒鎖定一半進度）
-local MAX_PLANT_DISTANCE = 10       -- 玩家與放包點最大距離（防止遠端偷放）
-local MAX_DEFUSE_DISTANCE = 12      -- 玩家與炸彈最大拆包距離
-local MAX_MOVE_DURING_ACTION = 4.5  -- 讀條期間允許的最大位移（防止邊跑邊裝/邊跑邊拆）
-local ATTEMPT_COOLDOWN = 0.4        -- 操作冷卻時間
+local PLANT_DURATION = 4.0
+local DEFUSE_DURATION = 7.0
+local HALF_DEFUSE_DURATION = DEFUSE_DURATION / 2
+local MAX_PLANT_DISTANCE = 10
+local MAX_DEFUSE_DISTANCE = 12
+local MAX_MOVE_DURING_ACTION = 4.5
+local ATTEMPT_COOLDOWN = 0.4
+local COMPLETION_TOLERANCE = 0.1
 
 type ActiveAction = {
 	actionType: "Plant" | "Defuse",
 	startedAt: number,
 	startPlayerPos: Vector3,
 	targetPos: Vector3,
-	progressOffset: number, -- 用於記錄半拆進度（0 或 3.5 秒）
+	progressOffset: number,
+}
+
+export type PlacementContext = {
+	roundActive: boolean,
+	teamAllowed: boolean,
+	hasBombInInventory: boolean?,
+	isInsideAllowedZone: (Vector3) -> boolean,
+}
+
+export type DefuseContext = {
+	roundActive: boolean,
+	bombPlanted: boolean,
+	teamAllowed: boolean,
+	bombPosition: Vector3,
 }
 
 local lastAttemptAt: {[number]: number} = {}
 local activeActions: {[number]: ActiveAction} = {}
-local bombHalfDefused = false -- 記錄當前回合炸彈是否已被拆過一半（3.5秒）
 
-local sharedRayParams = RaycastParams.new()
-sharedRayParams.FilterType = Enum.RaycastFilterType.Exclude
-sharedRayParams.IgnoreWater = true
+-- This module assumes one bomb objective per round. The half-defuse flag is
+-- round-scoped and MUST be reset by the server's round controller.
+local bombHalfDefused = false
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
 
 local function isFiniteNumber(value: number): boolean
 	return value == value and value > -math.huge and value < math.huge
@@ -46,62 +64,86 @@ local function isValidVector3(value: any): boolean
 		and isFiniteNumber(value.Z)
 end
 
-export type PlacementContext = {
-	roundActive: boolean,
-	teamAllowed: boolean,
-	hasBombInInventory: boolean?, -- 確認玩家身上真的持有炸彈（防無包強裝外掛）
-	isInsideAllowedZone: (Vector3) -> boolean,
-}
+local function getLivingCharacter(player: Player): (Model?, Humanoid?, BasePart?)
+	local character = player.Character
+	if not character then
+		return nil, nil, nil
+	end
 
-export type DefuseContext = {
-	roundActive: boolean,
-	bombPlanted: boolean,
-	teamAllowed: boolean,
-	bombPosition: Vector3,
-}
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local root = character:FindFirstChild("HumanoidRootPart")
 
--- 內部輔助：檢查玩家與目標點之間是否有牆壁阻擋，且目標點下方有實體地面（防穿牆放包、防懸空放包）
-local function checkPhysicalPlacementValid(character: Model, rootPos: Vector3, targetPos: Vector3): (boolean, string?)
-	sharedRayParams.FilterDescendantsInstances = { character }
+	if not humanoid or humanoid.Health <= 0 or not root or not root:IsA("BasePart") then
+		return nil, nil, nil
+	end
 
-	-- 1. 視線遮擋檢查：防止隔牆把炸彈塞進包點
-	local toTarget = targetPos - rootPos
-	if toTarget.Magnitude > 0.1 then
-		local wallHit = Workspace:Raycast(rootPos, toTarget, sharedRayParams)
+	return character, humanoid, root
+end
+
+local function canStart(player: Player, now: number): (boolean, string?)
+	if not player.Parent then
+		return false, "Player is not connected."
+	end
+
+	if activeActions[player.UserId] then
+		return false, "An action is already in progress."
+	end
+
+	if now - (lastAttemptAt[player.UserId] or 0) < ATTEMPT_COOLDOWN then
+		return false, "Action rate limit exceeded."
+	end
+
+	lastAttemptAt[player.UserId] = now
+	return true, nil
+end
+
+local function checkPhysicalPlacementValid(
+	character: Model,
+	rootPosition: Vector3,
+	targetPosition: Vector3
+): (boolean, string?)
+	rayParams.FilterDescendantsInstances = { character }
+
+	local direction = targetPosition - rootPosition
+	if direction.Magnitude > 0.1 then
+		local wallHit = Workspace:Raycast(rootPosition, direction, rayParams)
 		if wallHit and wallHit.Instance:IsA("BasePart") and wallHit.Instance.CanCollide then
-			return false, "Line of sight to placement spot blocked by wall: " .. wallHit.Instance.Name
+			return false, "Line of sight to placement spot is blocked."
 		end
 	end
 
-	-- 2. 地面支撐檢查：從放置點往下射線 4 studs，確保不是浮空放包
-	local groundHit = Workspace:Raycast(targetPos + Vector3.new(0, 1, 0), Vector3.new(0, -5, 0), sharedRayParams)
+	local groundHit = Workspace:Raycast(
+		targetPosition + Vector3.new(0, 1, 0),
+		Vector3.new(0, -5, 0),
+		rayParams
+	)
+
 	if not groundHit or not groundHit.Instance:IsA("BasePart") or not groundHit.Instance.CanCollide then
-		return false, "Bomb must be placed on solid ground (Anti-Float)."
+		return false, "Bomb must be placed on solid ground."
 	end
 
 	return true, nil
 end
 
--- ==========================================
--- 一、裝包驗證（開始讀條 + 4秒後結算）
--- ==========================================
+local function hasClearLineOfSight(character: Model, origin: Vector3, target: Vector3): boolean
+	rayParams.FilterDescendantsInstances = { character }
+	local result = Workspace:Raycast(origin, target - origin, rayParams)
+	return result == nil
+end
 
--- 步驟 1：玩家按下裝包鍵（StartPlant）
 function BombPlacementValidator.StartPlant(
 	player: Player,
 	requestedPosition: any,
 	context: PlacementContext
 ): (boolean, string?)
 	local now = os.clock()
-	local userId = player.UserId
-
-	if now - (lastAttemptAt[userId] or 0) < ATTEMPT_COOLDOWN then
-		return false, "Action rate limit exceeded."
+	local allowed, reason = canStart(player, now)
+	if not allowed then
+		return false, reason
 	end
-	lastAttemptAt[userId] = now
 
 	if not isValidVector3(requestedPosition) then
-		ViolationTracker.Record(player, "AC-02 INVALID BOMB POSITION", "Non-finite Vector3 in StartPlant")
+		ViolationTracker.Record(player, "AC-02 INVALID BOMB POSITION", "Invalid or non-finite placement Vector3")
 		return false, "Invalid placement position."
 	end
 
@@ -111,37 +153,34 @@ function BombPlacementValidator.StartPlant(
 	end
 
 	if context.hasBombInInventory == false then
-		ViolationTracker.Record(player, "AC-02 PLANT WITHOUT BOMB", "Attempted to plant without carrying bomb")
+		ViolationTracker.Record(player, "AC-02 PLANT WITHOUT BOMB", "Player does not carry the bomb")
 		return false, "You do not have the bomb."
 	end
 
-	local character = player.Character
-	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	local root = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
-	if not character or not humanoid or humanoid.Health <= 0 or not root then
+	local character, _, root = getLivingCharacter(player)
+	if not character or not root then
 		return false, "Living character required."
 	end
 
-	-- 《特戰英豪》規則：玩家本人與放包座標都必須在包點內
-	if not context.isInsideAllowedZone(root.Position) or not context.isInsideAllowedZone(requestedPosition) then
+	if not context.isInsideAllowedZone(root.Position)
+		or not context.isInsideAllowedZone(requestedPosition) then
 		ViolationTracker.Record(player, "AC-02 PLANT OUTSIDE ZONE", "Player or target outside bomb site")
 		return false, "Must stand inside the bomb site to plant."
 	end
 
 	local distance = (root.Position - requestedPosition).Magnitude
 	if distance > MAX_PLANT_DISTANCE then
-		ViolationTracker.Record(player, "AC-02 PLANT OUT OF RANGE", string.format("dist=%.2f", distance))
+		ViolationTracker.Record(player, "AC-02 PLANT OUT OF RANGE", string.format("distance=%.2f", distance))
 		return false, "Placement spot too far."
 	end
 
-	local physOk, physReason = checkPhysicalPlacementValid(character, root.Position, requestedPosition)
-	if not physOk then
-		ViolationTracker.Record(player, "AC-02 INVALID PHYSICAL PLANT", physReason or "Wall/Float plant blocked")
-		return false, physReason
+	local physicalOk, physicalReason = checkPhysicalPlacementValid(character, root.Position, requestedPosition)
+	if not physicalOk then
+		ViolationTracker.Record(player, "AC-02 INVALID PHYSICAL PLANT", physicalReason or "Physical placement check failed")
+		return false, physicalReason
 	end
 
-	-- 記錄開始讀條狀態
-	activeActions[userId] = {
+	activeActions[player.UserId] = {
 		actionType = "Plant",
 		startedAt = now,
 		startPlayerPos = root.Position,
@@ -152,122 +191,197 @@ function BombPlacementValidator.StartPlant(
 	return true, nil
 end
 
--- 步驟 2：讀條滿 4 秒後呼叫（CompletePlant），防止秒裝包外掛
-function BombPlacementValidator.CompletePlant(player: Player, context: PlacementContext): (boolean, string?)
+function BombPlacementValidator.CompletePlant(
+	player: Player,
+	context: PlacementContext
+): (boolean, string?)
 	local userId = player.UserId
 	local action = activeActions[userId]
+
 	if not action or action.actionType ~= "Plant" then
 		ViolationTracker.Record(player, "AC-02 FAKE COMPLETE PLANT", "CompletePlant called without StartPlant")
 		return false, "No active plant action."
 	end
 
-	local now = os.clock()
-	local elapsed = now - action.startedAt
-	-- 允許 0.1 秒的網路延遲容錯，防止正常玩家剛好 4.0 秒完成時被卡住
-	if elapsed < (PLANT_DURATION - 0.1) then
-		ViolationTracker.Record(player, "AC-02 INSTANT PLANT EXPLOIT", string.format("elapsed=%.2fs / %.2fs", elapsed, PLANT_DURATION))
+	local function reject(message: string, violation: string?)
 		activeActions[userId] = nil
-		return false, "Plant duration not met."
+		if violation then
+			ViolationTracker.Record(player, violation, message)
+		end
+		return false, message
 	end
 
-	local character = player.Character
-	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	local root = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
-	if not character or not humanoid or humanoid.Health <= 0 or not root or not context.roundActive then
-		activeActions[userId] = nil
-		return false, "Player died or round ended during plant."
+	local elapsed = os.clock() - action.startedAt
+	if elapsed < (PLANT_DURATION - COMPLETION_TOLERANCE) then
+		return reject(
+			string.format("Plant duration not met (%.2fs / %.2fs).", elapsed, PLANT_DURATION),
+			"AC-02 INSTANT PLANT EXPLOIT"
+		)
 	end
 
-	-- 檢查裝包期間是否跑離原地（防邊跑邊裝外掛）
+	if not context.roundActive or not context.teamAllowed or context.hasBombInInventory == false then
+		return reject("Plant permission or round state changed.", "AC-02 PLANT STATE CHANGED")
+	end
+
+	local character, _, root = getLivingCharacter(player)
+	if not character or not root then
+		return reject("Living character required.")
+	end
+
 	if (root.Position - action.startPlayerPos).Magnitude > MAX_MOVE_DURING_ACTION then
-		ViolationTracker.Record(player, "AC-02 MOVING WHILE PLANTING", "Moved too far during plant channel")
-		activeActions[userId] = nil
-		return false, "Moved too far while planting."
+		return reject("Moved too far while planting.", "AC-02 MOVING WHILE PLANTING")
+	end
+
+	if not context.isInsideAllowedZone(root.Position)
+		or not context.isInsideAllowedZone(action.targetPos)
+		or (root.Position - action.targetPos).Magnitude > MAX_PLANT_DISTANCE then
+		return reject("Plant location is no longer valid.", "AC-02 INVALID PLANT COMPLETION")
+	end
+
+	local physicalOk, physicalReason = checkPhysicalPlacementValid(character, root.Position, action.targetPos)
+	if not physicalOk then
+		return reject(physicalReason or "Physical placement check failed.", "AC-02 INVALID PLANT COMPLETION")
 	end
 
 	activeActions[userId] = nil
 	return true, nil
 end
 
--- ==========================================
--- 二、守備方拆包驗證（支援《特戰英豪》3.5秒半拆進度鎖定）
--- ==========================================
-
-function BombPlacementValidator.StartDefuse(player: Player, context: DefuseContext): (boolean, string?)
+function BombPlacementValidator.StartDefuse(
+	player: Player,
+	context: DefuseContext
+): (boolean, string?)
 	local now = os.clock()
-	local userId = player.UserId
-
-	if now - (lastAttemptAt[userId] or 0) < ATTEMPT_COOLDOWN then
-		return false, "Action rate limit exceeded."
+	local allowed, reason = canStart(player, now)
+	if not allowed then
+		return false, reason
 	end
-	lastAttemptAt[userId] = now
 
 	if not context.roundActive or not context.bombPlanted or not context.teamAllowed then
-		ViolationTracker.Record(player, "AC-02 UNAUTHORIZED DEFUSE", "Invalid round/bomb state for defuse")
+		ViolationTracker.Record(player, "AC-02 UNAUTHORIZED DEFUSE", "Invalid round, bomb, or team state")
 		return false, "Cannot defuse right now."
 	end
 
-	local character = player.Character
-	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	local root = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
-	if not character or not humanoid or humanoid.Health <= 0 or not root then
+	if not isValidVector3(context.bombPosition) then
+		ViolationTracker.Record(player, "AC-02 INVALID BOMB STATE", "Invalid bomb position")
+		return false, "Invalid bomb state."
+	end
+
+	local character, _, root = getLivingCharacter(player)
+	if not character or not root then
 		return false, "Living character required."
 	end
 
-	-- 檢查與炸彈距離及視線遮擋（防隔牆拆包外掛）
 	local distance = (root.Position - context.bombPosition).Magnitude
 	if distance > MAX_DEFUSE_DISTANCE then
-		ViolationTracker.Record(player, "AC-02 REMOTE DEFUSE EXPLOIT", string.format("dist=%.2f", distance))
+		ViolationTracker.Record(player, "AC-02 REMOTE DEFUSE EXPLOIT", string.format("distance=%.2f", distance))
 		return false, "Too far from bomb."
 	end
 
-	sharedRayParams.FilterDescendantsInstances = { character }
-	local wallHit = Workspace:Raycast(root.Position, context.bombPosition - root.Position, sharedRayParams)
-	if wallHit and wallHit.Instance:IsA("BasePart") and wallHit.Instance.CanCollide then
-		ViolationTracker.Record(player, "AC-02 WALL DEFUSE EXPLOIT", "Defusing through wall: " .. wallHit.Instance.Name)
+	if not hasClearLineOfSight(character, root.Position, context.bombPosition) then
+		ViolationTracker.Record(player, "AC-02 WALL DEFUSE EXPLOIT", "Line of sight to bomb is blocked")
 		return false, "Cannot defuse through walls."
 	end
 
-	-- 若本回合已達成半拆，直接從 3.5 秒進度繼續
-	local initialOffset = if bombHalfDefused then (DEFUSE_DURATION * HALF_DEFUSE_RATIO) else 0
-
-	activeActions[userId] = {
+	activeActions[player.UserId] = {
 		actionType = "Defuse",
 		startedAt = now,
 		startPlayerPos = root.Position,
 		targetPos = context.bombPosition,
-		progressOffset = initialOffset,
+		progressOffset = if bombHalfDefused then HALF_DEFUSE_DURATION else 0,
 	}
 
 	return true, nil
 end
 
--- 玩家中途放開拆包鍵時呼叫（檢查是否已滿 3.5 秒鎖定半拆進度）
 function BombPlacementValidator.CancelAction(player: Player)
 	local userId = player.UserId
 	local action = activeActions[userId]
+
 	if action and action.actionType == "Defuse" then
-		local totalElapsed = (os.clock() - action.startedAt) + action.progressOffset
-		if totalElapsed >= (DEFUSE_DURATION * HALF_DEFUSE_RATIO) then
+		local elapsed = (os.clock() - action.startedAt) + action.progressOffset
+		if elapsed >= HALF_DEFUSE_DURATION then
 			bombHalfDefused = true
 		end
 	end
+
 	activeActions[userId] = nil
 end
 
--- 拆包讀條完成時呼叫（CompleteDefuse）
-function BombPlacementValidator.CompleteDefuse(player: Player, context: DefuseContext): (boolean, string?)
+function BombPlacementValidator.CompleteDefuse(
+	player: Player,
+	context: DefuseContext
+): (boolean, string?)
 	local userId = player.UserId
 	local action = activeActions[userId]
+
 	if not action or action.actionType ~= "Defuse" then
 		ViolationTracker.Record(player, "AC-02 FAKE COMPLETE DEFUSE", "CompleteDefuse called without StartDefuse")
 		return false, "No active defuse action."
 	end
 
-	local totalElapsed = (os.clock() - action.startedAt) + action.progressOffset
-	if totalElapsed < (DEFUSE_DURATION - 0.1) then
-		ViolationTracker.Record(player, "AC-02 INSTANT DEFUSE EXPLOIT", string.format("elapsed=%.2fs / %.2fs", totalElapsed, DEFUSE_DURATION))
+	local function reject(message: string, violation: string?)
 		activeActions[userId] = nil
-		return false, "Defuse duration not met."
+		if violation then
+			ViolationTracker.Record(player, violation, message)
+		end
+		return false, message
 	end
 
+	local elapsed = (os.clock() - action.startedAt) + action.progressOffset
+	if elapsed < (DEFUSE_DURATION - COMPLETION_TOLERANCE) then
+		return reject(
+			string.format("Defuse duration not met (%.2fs / %.2fs).", elapsed, DEFUSE_DURATION),
+			"AC-02 INSTANT DEFUSE EXPLOIT"
+		)
+	end
+
+	if not context.roundActive or not context.bombPlanted or not context.teamAllowed then
+		return reject("Defuse permission or round state changed.", "AC-02 DEFUSE STATE CHANGED")
+	end
+
+	if not isValidVector3(context.bombPosition) then
+		return reject("Invalid bomb state.", "AC-02 INVALID BOMB STATE")
+	end
+
+	local character, _, root = getLivingCharacter(player)
+	if not character or not root then
+		return reject("Living character required.")
+	end
+
+	if (root.Position - action.startPlayerPos).Magnitude > MAX_MOVE_DURING_ACTION then
+		return reject("Moved too far while defusing.", "AC-02 MOVING WHILE DEFUSING")
+	end
+
+	if (root.Position - context.bombPosition).Magnitude > MAX_DEFUSE_DISTANCE
+		or (context.bombPosition - action.targetPos).Magnitude > 3 then
+		return reject("Bomb is no longer within valid defuse range.", "AC-02 INVALID DEFUSE POSITION")
+	end
+
+	if not hasClearLineOfSight(character, root.Position, context.bombPosition) then
+		return reject("Cannot defuse through walls.", "AC-02 WALL DEFUSE EXPLOIT")
+	end
+
+	activeActions[userId] = nil
+	bombHalfDefused = false
+	return true, nil
+end
+
+-- Must be called by the server round controller at every round start/end.
+-- This clears round-scoped half-defuse progress and any stale player actions.
+function BombPlacementValidator.ResetRound()
+	table.clear(activeActions)
+	table.clear(lastAttemptAt)
+	bombHalfDefused = false
+end
+
+function BombPlacementValidator.ClearPlayer(player: Player)
+	activeActions[player.UserId] = nil
+	lastAttemptAt[player.UserId] = nil
+end
+
+Players.PlayerRemoving:Connect(function(player)
+	BombPlacementValidator.ClearPlayer(player)
+end)
+
+return BombPlacementValidator
